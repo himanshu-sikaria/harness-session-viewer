@@ -1,0 +1,208 @@
+import XCTest
+@testable import LooseEndsCore
+
+private final class StubReader: SessionReader {
+    let tool: Tool
+    var roots: [URL]
+    private let lock = NSLock()
+    private var _reads: [(since: Date, cursors: [String: Int64])] = []
+    private var _result: Result<Batch, Error> = .success(Batch())
+    var reads: [(since: Date, cursors: [String: Int64])] { lock.withLock { _reads } }
+    var result: Result<Batch, Error> { get { lock.withLock { _result } } set { lock.withLock { _result = newValue } } }
+
+    var olderTakes: TimeInterval = 0, failsOnce = false
+
+    init(_ tool: Tool, roots: [URL] = []) { self.tool = tool; self.roots = roots }
+    func read(since: Date, cursors: [String: Int64], now: Date) throws -> Batch {
+        if since.timeIntervalSinceNow < -3600 { Thread.sleep(forTimeInterval: olderTakes) }
+        if failsOnce { failsOnce = false; throw CocoaError(.fileReadUnknown) }
+        return try lock.withLock { _reads.append((since, cursors)); return try _result.get() }
+    }
+}
+
+final class CollectorTests: XCTestCase {
+    private var folder: URL!
+    private var file: URL { folder.appendingPathComponent("store/store.sqlite") }
+    override func setUpWithError() throws { folder = try temporaryFolder() }
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func batch(_ tool: Tool, question: String? = nil) -> Batch {
+        let key = SessionKey(tool: tool, id: "s"), at = Date().addingTimeInterval(-60)
+        var batch = Batch()
+        batch.sessions = [SessionInfo(key: key, title: "T", folder: "/tmp", inTerminal: false)]
+        batch.events = [SessionEvent(key: key, at: at, kind: .turnEnded(asks: question == nil ? nil : .endedWithQuestion), source: "e")]
+        batch.cursors = ["file": 9]
+        batch.alive = [key: true]
+        if let question { batch.questions[key] = [Asked(at: at, text: "An older one?"), Asked(at: at, text: question)] }
+        return batch
+    }
+    /// Starts, and waits until `done` holds after some change.
+    private func run(_ collector: Collector, until done: @escaping () -> Bool) {
+        let reached = expectation(description: "reached")
+        reached.assertForOverFulfill = false
+        collector.start { if done() { reached.fulfill() } }
+        wait(for: [reached], timeout: 5)
+    }
+
+    func testOneBrokenReaderLeavesTheOthers() throws {
+        let good = StubReader(.claude), bad = StubReader(.antigravity)
+        good.result = .success(batch(.claude)); bad.result = .failure(CocoaError(.fileNoSuchFile))
+        let collector = Collector(readers: [bad, good], store: try Store(url: file))
+        run(collector) { good.reads.count >= 2 && !collector.problems.isEmpty }
+        collector.stop()
+        XCTAssertEqual(collector.problems, [.antigravity: "Can't read Antigravity right now"])
+        XCTAssertEqual(try Store(url: file).sessions().map(\.key.tool), [.claude])
+        XCTAssertEqual(collector.alive(for: SessionKey(tool: .claude, id: "s")), true)
+    }
+
+    func testAToolThatIsNotInstalledIsNoProblem() throws {
+        let missing = StubReader(.codex, roots: [folder.appendingPathComponent("not-here")]), broken = StubReader(.antigravity, roots: [folder])
+        missing.result = .failure(CocoaError(.fileNoSuchFile)); broken.result = .failure(CocoaError(.fileNoSuchFile))
+        let collector = Collector(readers: [missing, broken], store: try Store(url: file))
+        run(collector) { !collector.problems.isEmpty && missing.reads.count >= 2 }
+        collector.stop()
+        XCTAssertEqual(collector.problems, [.antigravity: "Can't read Antigravity right now"])
+    }
+
+    func testProblemClearsWhenReadingWorksAgain() throws {
+        let reader = StubReader(.codex)
+        reader.result = .failure(CocoaError(.fileNoSuchFile))
+        let collector = Collector(readers: [reader], store: try Store(url: file), every: 0.05, retries: [0.1, 0.2])
+        let broke = expectation(description: "broke"), mended = expectation(description: "mended")
+        broke.assertForOverFulfill = false; mended.assertForOverFulfill = false
+        collector.start {
+            if collector.problems.isEmpty { mended.fulfill() } else { broke.fulfill() }
+        }
+        wait(for: [broke], timeout: 5)
+        reader.result = .success(batch(.codex))
+        wait(for: [mended], timeout: 5)
+        collector.stop()
+        XCTAssertEqual(try Store(url: file).sessions().count, 1)
+    }
+
+    func testRecentLoadsBeforeOlder() throws {
+        let reader = StubReader(.claude)
+        reader.result = .success(batch(.claude))
+        let collector = Collector(readers: [reader], store: try Store(url: file), every: 0.05)
+        run(collector) { reader.reads.count >= 4 }
+        collector.stop()
+        let reads = reader.reads
+        XCTAssertEqual(-reads[0].since.timeIntervalSinceNow, 40 * 60, accuracy: 10)
+        XCTAssertEqual(-reads[1].since.timeIntervalSinceNow, 24 * 3600, accuracy: 10)
+        XCTAssertEqual(reads[0].cursors, [:])
+        XCTAssertEqual(-reads[2].since.timeIntervalSinceNow, 96 * 3600, accuracy: 10, "a question from Friday may still be open on Monday")
+        XCTAssertEqual(reads[1].cursors, [:])
+        XCTAssertEqual(reads[2].cursors, [:])
+        XCTAssertEqual(reads[3].cursors, ["file": 9])
+    }
+
+    func testAQuestionOutlivesAWeekend() throws {
+        let key = SessionKey(tool: .claude, id: "s"), store = try Store(url: file)
+        try store.save(sessions: [SessionInfo(key: key, title: "T", folder: "/tmp", inTerminal: false)],
+                       events: [SessionEvent(key: key, at: Date().addingTimeInterval(-70 * 3600), kind: .turnEnded(asks: .question), source: "e")], cursors: [:])
+        let collector = Collector(readers: [], store: store, every: 0.05)
+        var ticks = 0, state: State?
+        run(collector) { ticks += 1; state = try? collector.snapshot().sessions.first?.state; return ticks > 6 }
+        collector.stop()
+        XCTAssertEqual(state, .needsYou)
+    }
+
+    func testFirstSessionsShowBeforeTheOlderDaysLoadAndQuittingIsQuick() throws {
+        let reader = StubReader(.claude)
+        reader.result = .success(batch(.claude)); reader.olderTakes = 1
+        let collector = Collector(readers: [reader], store: try Store(url: file))
+        let shown = expectation(description: "shown"), start = Date()
+        shown.assertForOverFulfill = false
+        collector.start { collector.later(0) { shown.fulfill() } }
+        wait(for: [shown], timeout: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.8)
+        collector.stop()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.8, "only the pass under way may finish")
+    }
+
+    func testOneFailedReadIsTriedAgainAtOnce() throws {
+        let reader = StubReader(.codex)
+        reader.result = .success(batch(.codex)); reader.failsOnce = true
+        let collector = Collector(readers: [reader], store: try Store(url: file))
+        let first = expectation(description: "first")
+        first.assertForOverFulfill = false
+        collector.start { XCTAssertEqual(collector.problems, [:]); first.fulfill() }
+        wait(for: [first], timeout: 5)
+        collector.stop()
+    }
+
+    func testQuestionsNeverReachTheStore() throws {
+        let reader = StubReader(.claude)
+        reader.result = .success(batch(.claude, question: "Zebra crossing?"))
+        let collector = Collector(readers: [reader], store: try Store(url: file))
+        run(collector) { reader.reads.count >= 2 }
+        collector.stop()
+        XCTAssertEqual(collector.question(for: SessionKey(tool: .claude, id: "s")), "Zebra crossing?")
+        for name in try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) {
+            let data = try Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent(name))
+            XCTAssertNil(data.range(of: Data("Zebra".utf8)), name)
+        }
+    }
+
+    func testAChangedFileIsNoticedWithinTwoSeconds() throws {
+        let watched = folder.appendingPathComponent("watched")
+        try FileManager.default.createDirectory(at: watched, withIntermediateDirectories: true)
+        let reader = StubReader(.claude, roots: [watched]), other = StubReader(.codex)
+        reader.result = .success(batch(.claude)); other.result = .success(batch(.codex))
+        let collector = Collector(readers: [reader, other], store: try Store(url: file), every: 60)
+        run(collector) { reader.reads.count >= 2 && other.reads.count >= 2 }
+        Thread.sleep(forTimeInterval: 0.3)
+        let before = reader.reads.count, others = other.reads.count, start = Date()
+        try Data("x".utf8).write(to: watched.appendingPathComponent("new.jsonl"))
+        while reader.reads.count == before, Date().timeIntervalSince(start) < 5 { Thread.sleep(forTimeInterval: 0.02) }
+        collector.stop()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertEqual(other.reads.count, others)
+    }
+
+    func testNotNowTurnsRedOffInTheSnapshot() throws {
+        let reader = StubReader(.claude)
+        reader.result = .success(batch(.claude, question: "Ship it?"))
+        let collector = Collector(readers: [reader], store: try Store(url: file))
+        let red = expectation(description: "red"), calm = expectation(description: "calm")
+        red.assertForOverFulfill = false; calm.assertForOverFulfill = false
+        collector.start {
+            guard let row = try? collector.snapshot().sessions.first else { return }
+            if row.state == .needsYou, row.question == "Ship it?" { red.fulfill() }
+            if row.state == .yourTurn, row.question == nil { calm.fulfill() }
+        }
+        wait(for: [red], timeout: 5)
+        collector.notNow(SessionKey(tool: .claude, id: "s"))
+        wait(for: [calm], timeout: 5)
+        collector.stop()
+    }
+
+    func testCloseTakesASessionOutAndReopenBringsItBack() throws {
+        let reader = StubReader(.claude), key = SessionKey(tool: .claude, id: "s")
+        reader.result = .success(batch(.claude, question: "Ship it?"))
+        let collector = Collector(readers: [reader], store: try Store(url: file))
+        func expectRows(_ count: Int, line: UInt = #line) {
+            let done = expectation(description: "read")
+            collector.later(0) { XCTAssertEqual(try? collector.snapshot().sessions.count, count, line: line); done.fulfill() }
+            wait(for: [done], timeout: 5)
+        }
+        run(collector) { reader.reads.count >= 3 }
+        expectRows(1)
+        collector.close(key, at: Date())
+        expectRows(0)
+        collector.reopenAll()
+        expectRows(1)
+        collector.stop()
+    }
+
+    func testMinutesKeepCountingWhileEveryReaderFails() throws {
+        let reader = StubReader(.codex)
+        reader.result = .failure(CocoaError(.fileNoSuchFile))
+        let collector = Collector(readers: [reader], store: try Store(url: file), every: 0.05, retries: [60])
+        let ticks = expectation(description: "ticks")
+        ticks.expectedFulfillmentCount = 5; ticks.assertForOverFulfill = false
+        collector.start { ticks.fulfill() }
+        wait(for: [ticks], timeout: 5)
+        collector.stop()
+    }
+}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+<title>Loose Ends</title>
+<link rel="stylesheet" href="theme.css">
+<script type="module" src="main.js"></script>
+</head>
+<body class="main">
+<header>
+  <div>
+    <h1 id="headline">Loose Ends</h1>
+    <p id="waited">Reading your sessions</p>
+    <p id="problems" role="status" hidden></p>
+  </div>
+  <div class="switches">
+    <div class="switch" id="zoom" role="group" aria-label="How far back">
+      <button type="button" data-far="no" aria-pressed="true">Last 40 minutes</button>
+      <button type="button" data-far="yes" aria-pressed="false">Whole day</button>
+    </div>
+    <div class="switch" id="views" role="group" aria-label="View">
+      <button type="button" data-view="threads" aria-pressed="true">Threads</button>
+      <button type="button" data-view="rooms" aria-pressed="false">Rooms</button>
+    </div>
+  </div>
+</header>
+<main id="view"></main>
+<p id="empty" hidden>No sessions in the last 24 hours. Start one in Claude Code, Codex or Antigravity and it shows up here.</p>
+<footer id="key" aria-label="Key">
+  <span><svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><circle cx="11" cy="11" r="8.5" fill="#FFFFFF" stroke="#211C17" stroke-width="2.4"/><circle cx="8.3" cy="11" r="1.6" fill="#211C17"/><circle cx="13.7" cy="11" r="1.6" fill="#211C17"/></svg>You replied</span>
+  <span><svg aria-hidden="true" width="30" height="22" viewBox="0 0 30 22"><path d="M6 11h18" stroke="#9A5F06" stroke-width="12" stroke-linecap="round"/><path d="M9 15l3-8M17 15l3-8" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/></svg>Ran a command</span>
+  <span><svg aria-hidden="true" width="14" height="22" viewBox="0 0 14 22"><circle cx="7" cy="11" r="4.2" fill="#FFFFFF" stroke="#211C17" stroke-width="2.2"/></svg>Read a file</span>
+  <span><svg aria-hidden="true" width="14" height="22" viewBox="0 0 14 22"><rect x="2.5" y="6.5" width="9" height="9" fill="#211C17"/></svg>Changed a file</span>
+  <span><svg aria-hidden="true" width="16" height="22" viewBox="0 0 16 22"><path d="M8 5l6 6-6 6-6-6z" fill="#FFFFFF" stroke="#211C17" stroke-width="2.2"/></svg>Used an app</span>
+  <span><svg aria-hidden="true" width="44" height="22" viewBox="0 0 44 22"><path d="M1 18h8C13 18 12 4 18 4h25M1 18h12c4 0 3-7 9-7h21M1 18h42" fill="none" stroke="#9A5F06" stroke-width="2"/></svg>Helpers split off</span>
+  <span><svg aria-hidden="true" width="44" height="22" viewBox="0 0 44 22"><path d="M2 4Q22 30 42 4" fill="none" stroke="#E4572E" stroke-width="4" stroke-linecap="round"/></svg>Slack: waiting for you</span>
+</footer>
+</body>
+</html>

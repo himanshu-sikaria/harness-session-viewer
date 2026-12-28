@@ -1,0 +1,322 @@
+import XCTest
+@testable import LooseEndsCore
+
+final class ClaudeReaderTests: XCTestCase {
+    private var home: URL!
+    private let id = "11111111-aaaa"
+    private var key: SessionKey { SessionKey(tool: .claude, id: id) }
+    private let zero = parseTime("2026-01-01T10:00:00Z")!
+    private var running: Set<Int32> = [77]
+    private lazy var began = t(-30)
+    private var rows: [[String: Any]] = []
+    private var count = 0
+    private lazy var reader = ClaudeReader(home: home, startedAt: { [unowned self] in running.contains($0) ? began : nil })
+
+    override func setUpWithError() throws { home = try temporaryFolder() }
+    override func tearDown() { try? FileManager.default.removeItem(at: home) }
+
+    private func t(_ minutes: Double) -> Date { zero.addingTimeInterval(minutes * 60) }
+    private func stamp(_ minutes: Double) -> String {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: t(minutes))
+    }
+
+    // MARK: Made-up rows
+
+    private func add(_ type: String, _ minute: Double, content: Any, message: [String: Any] = [:], _ extra: [String: Any] = [:]) {
+        count += 1
+        let base: [String: Any] = ["type": type, "uuid": "u\(count)", "timestamp": stamp(minute), "sessionId": id, "cwd": "/tmp/project",
+                                   "entrypoint": "claude-desktop", "message": message.merging(["content": content]) { $1 }]
+        rows.append(base.merging(extra) { $1 })
+    }
+    private func user(_ minute: Double, _ text: String = "Do it", _ extra: [String: Any] = ["origin": ["kind": "human"]]) {
+        add("user", minute, content: text, extra)
+    }
+    private func tool(_ minute: Double, _ name: String, id: String = "t", input: [String: Any] = [:]) {
+        add("assistant", minute, content: [["type": "tool_use", "id": id, "name": name, "input": input]], message: ["stop_reason": "tool_use"])
+    }
+    private func result(_ minute: Double, id: String = "t") {
+        add("user", minute, content: [["type": "tool_result", "tool_use_id": id, "content": "ok"]])
+    }
+    private func end(_ minute: Double, _ text: String = "Done.") {
+        add("assistant", minute, content: [["type": "text", "text": text]], message: ["stop_reason": "end_turn"])
+    }
+
+    private var folder: URL { home.appendingPathComponent(".claude/projects/-tmp-project") }
+    private var log: URL { folder.appendingPathComponent("\(id).jsonl") }
+    private func lines(_ rows: [[String: Any]]) -> Data {
+        rows.reduce(into: Data()) { $0 += try! JSONSerialization.data(withJSONObject: $1) + Data("\n".utf8) }
+    }
+    private func save(_ rows: [[String: Any]]? = nil, to url: URL? = nil) throws {
+        let url = url ?? log
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try lines(rows ?? self.rows).write(to: url)
+    }
+    private func live(status: String = "busy", updated: Double = 0, pid: Int = 77) throws {
+        let dir = home.appendingPathComponent(".claude/sessions")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["pid": pid, "sessionId": id, "status": status,
+            "statusUpdatedAt": Int(t(updated).timeIntervalSince1970 * 1000)]).write(to: dir.appendingPathComponent("\(pid).json"))
+    }
+    private func read(cursors: [String: Int64] = [:], now: Double = 60) throws -> Batch {
+        try save()
+        return try reader.read(since: t(-60), cursors: cursors, now: t(now))
+    }
+    private func kinds(_ batch: Batch) -> [EventKind] { batch.events.map(\.kind) }
+
+    // MARK: Found in review
+
+    func testASessionClosedTwiceIsClosedBothTimes() throws {
+        let store = try Store(url: home.appendingPathComponent("store.sqlite"))
+        func state(_ now: Double) throws -> State {
+            let batch = try read(now: now)
+            try store.save(sessions: batch.sessions, events: batch.events, cursors: [:])
+            return timeline(try store.events(since: t(-60))[key] ?? [], notNow: [], alive: batch.alive[key], now: t(now)).state
+        }
+        func reply(_ minute: Double) { user(minute, "Go", ["origin": ["kind": "human"], "entrypoint": "cli"]) }
+        func ask(_ minute: Double, _ text: String) {
+            add("assistant", minute, content: [["type": "text", "text": text]], message: ["stop_reason": "end_turn"], ["entrypoint": "cli"])
+        }
+        reply(0); ask(1, "Ship it?"); try live(); running = []
+        XCTAssertEqual(try state(2), .closed)
+        reply(3); ask(4, "And now?"); running = [77]
+        XCTAssertEqual(try state(5), .needsYou)
+        running = []
+        XCTAssertEqual(try state(6), .closed)
+    }
+
+    /// What you type while the agent works is logged as an attachment, not as a message.
+    func testAReplyTypedMidTurnClearsTheQuestion() throws {
+        func queued(_ minute: Double, _ kind: String, mode: String = "prompt") {
+            rows.append(["type": "attachment", "uuid": "q\(minute)", "timestamp": stamp(minute), "sessionId": id,
+                         "attachment": ["type": "queued_command", "prompt": "Secret words", "commandMode": mode, "origin": ["kind": kind]]])
+        }
+        user(0); end(1, "Ship it?"); user(2, "<x>", ["origin": ["kind": "task-notification"]])
+        queued(3, "task-notification", mode: "task-notification"); queued(4, "peer")
+        XCTAssertEqual(timeline(try read().events, notNow: [], alive: true, now: t(5)).state, .needsYou)
+        queued(6, "human")
+        let batch = try read(), line = timeline(batch.events, notNow: [], alive: true, now: t(7))
+        XCTAssertEqual(line.state, .working)
+        XCTAssertEqual(line.since, t(6))
+        XCTAssertEqual(line.spans.last?.byUser, true)
+    }
+
+    /// After a restart, the number in a leftover status file can belong to another program.
+    func testAStatusFileFromBeforeTheProcessBeganIsIgnored() throws {
+        user(0); tool(1, "Bash"); try live(updated: 1)
+        XCTAssertEqual(try read().alive[key], true)
+        began = t(30)
+        XCTAssertEqual(try read().alive[key], false)
+    }
+
+    func testProcessStart() {
+        XCTAssertLessThan(abs(processStart(getpid())?.timeIntervalSinceNow ?? 9999), 3600)
+        XCTAssertNil(processStart(-5))
+    }
+
+    // MARK: Turns
+
+    func testPlainTurn() throws {
+        user(0); end(2)
+        let batch = try read()
+        XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true), .turnEnded(asks: nil)])
+        XCTAssertEqual(batch.events.map(\.at), [t(0), t(2)])
+        XCTAssertEqual(batch.events[0].source, "u1#0")
+        XCTAssertEqual(batch.sessions, [SessionInfo(key: key, title: "project", folder: "/tmp/project", inTerminal: false)])
+        XCTAssertNil(batch.questions[key])
+    }
+
+    func testFinalQuestion() throws {
+        user(0); end(2, "All set.\n\nShall I ship it?")
+        let batch = try read()
+        XCTAssertEqual(kinds(batch).last, .turnEnded(asks: .endedWithQuestion))
+        XCTAssertEqual(batch.questions[key]?.last?.text, "Shall I ship it?")
+    }
+
+    /// The desktop app draws the question in a box, and the final text often leaves it out.
+    func testQuestionInTheBox() throws {
+        user(0); tool(1, "mcp__ccd_turn__wrap_up", input: ["recap": "Done.", "ask": "Merge it?"]); result(1); end(2)
+        let batch = try read()
+        XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true), .turnEnded(asks: .box)])
+        XCTAssertEqual(batch.questions[key]?.last?.text, "Merge it?")
+    }
+
+    func testBoxWithoutAQuestionIsNotAnAsk() throws {
+        user(0); tool(1, "mcp__ccd_turn__wrap_up", input: ["recap": "Done."]); result(1); end(2)
+        XCTAssertEqual(kinds(try read()).last, .turnEnded(asks: nil))
+    }
+
+    func testBoxQuestionDoesNotOutliveYourReply() throws {
+        user(0); tool(1, "mcp__ccd_turn__wrap_up", input: ["ask": "Merge it?"]); result(1); end(2)
+        user(3); end(4)
+        XCTAssertEqual(kinds(try read()).last, .turnEnded(asks: nil))
+    }
+
+    func testThinkingBeforeTheAnswerIsNotTheEnd() throws {
+        user(0)
+        add("assistant", 1, content: [["type": "thinking", "thinking": "x"]], message: ["stop_reason": "end_turn"])
+        end(2, "Ship it?")
+        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true), .turnEnded(asks: .endedWithQuestion)])
+    }
+
+    func testInterruptedTurnEnds() throws {
+        user(0); tool(1, "Bash")
+        add("user", 2, content: [["type": "text", "text": "[Request interrupted by user for tool use]"]])
+        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true), .step(.run), .turnEnded(asks: nil)])
+    }
+
+    func testApiErrorEndsTheTurn() throws {
+        user(0)
+        add("assistant", 1, content: [["type": "text", "text": "Error?"]], message: ["stop_reason": "stop_sequence"], ["isApiErrorMessage": true])
+        XCTAssertEqual(kinds(try read()).last, .turnEnded(asks: nil))
+    }
+
+    func testBackgroundNoticeIsNotYou() throws {
+        user(0, "<task-notification>", ["origin": ["kind": "task-notification"]])
+        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: false)])
+    }
+
+    func testRowsThatAreNotReplies() throws {
+        user(0, "skill text", ["isMeta": true])
+        user(0, "from a helper", ["isSidechain": true])
+        for text in ["<command-name>/model</command-name>", "<local-command-stdout>", "<system-reminder>", "<bash-input>ls"] { user(0, text, [:]) }
+        XCTAssertEqual(kinds(try read()), [])
+        user(1, "an older version leaves out the origin", [:])
+        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true)])
+    }
+
+    func testCompactSummaryIsNotAReply() throws {
+        user(0); end(1, "Ship it?"); user(2, "Summary of the conversation", ["isCompactSummary": true])
+        XCTAssertEqual(kinds(try read()).count, 2)
+    }
+
+    func testRepeatedRowsAfterCompactionCountOnce() throws {
+        user(0); tool(1, "Bash"); end(2)
+        rows += rows
+        let batch = try read()
+        XCTAssertEqual(timeline(batch.events, notNow: [], alive: true, now: t(3)).steps.count, 1)
+    }
+
+    func testRowsCopiedFromAnotherSessionAreSkipped() throws {
+        user(0, "parent's message", ["sessionId": "22222222-bbbb"]); user(1)
+        XCTAssertEqual(try read().events.map(\.at), [t(1)])
+    }
+
+    // MARK: Questions and steps
+
+    func testDialogOpensAndCloses() throws {
+        user(0); tool(1, "AskUserQuestion", id: "q", input: ["questions": [["question": "Red or blue?"], ["question": "When?"]]])
+        let open = try read()
+        XCTAssertEqual(kinds(open).last, .askOpened(.question, id: "q"))
+        XCTAssertEqual(open.questions[key]?.last?.text, "Red or blue? When?")
+        result(5, id: "q")
+        XCTAssertEqual(kinds(try read(cursors: open.cursors)), [.askClosed(id: "q")])
+    }
+
+    func testPlanOpensAndCloses() throws {
+        user(0); tool(1, "ExitPlanMode", id: "p", input: ["plan": "Secret plan"]); result(2, id: "p")
+        let batch = try read()
+        XCTAssertEqual(kinds(batch).suffix(2), [.askOpened(.plan, id: "p"), .askClosed(id: "p")])
+    }
+
+    /// The question may have been asked before the part of the log being read.
+    func testAnswerToAnOlderQuestionStillClosesIt() throws {
+        result(5, id: "long-ago")
+        XCTAssertEqual(kinds(try read()), [.askClosed(id: "long-ago")])
+    }
+
+    func testStepKinds() throws {
+        let expected: [(StepKind, [String])] = [
+            (.read, ["Read", "Grep", "Glob", "Skill", "ToolSearch"]), (.edit, ["Edit", "Write", "NotebookEdit"]),
+            (.run, ["Bash", "Monitor"]), (.app, ["mcp__slack__send", "WebFetch", "WebSearch"]),
+        ]
+        for (_, names) in expected { for name in names { tool(1, name) } }
+        for name in ["mcp__ccd_turn__update_plan", "Agent", "TaskCreate", "SomethingNew"] { tool(2, name) }
+        XCTAssertEqual(kinds(try read()), expected.flatMap { kind, names in names.map { _ in .step(kind) } })
+    }
+
+    // MARK: Sessions
+
+    func testTitleOrder() throws {
+        user(0)
+        XCTAssertEqual(try read().sessions[0].title, "project")
+        rows.append(["type": "ai-title", "aiTitle": "AI", "sessionId": id])
+        XCTAssertEqual(try read().sessions[0].title, "AI")
+        rows.append(["type": "agent-name", "agentName": "Agent", "sessionId": id])
+        XCTAssertEqual(try read().sessions[0].title, "Agent")
+        rows.append(["type": "custom-title", "customTitle": "First", "sessionId": id])
+        rows.append(["type": "custom-title", "customTitle": "Mine", "sessionId": id])
+        let titled = try read()
+        XCTAssertEqual(titled.sessions[0].title, "Mine")
+        // Later rows don't repeat the title, and it must not be lost.
+        user(1)
+        XCTAssertEqual(try read(cursors: titled.cursors).sessions[0].title, "Mine")
+    }
+
+    func testScriptedRunsAreSkipped() throws {
+        user(0, "Digest", ["entrypoint": "sdk-cli"])
+        let batch = try read()
+        XCTAssertEqual(batch.sessions, [])
+        XCTAssertEqual(batch.events, [])
+    }
+
+    func testAlive() throws {
+        user(0); tool(1, "Bash")
+        XCTAssertNil(try read().alive[key])                       // no status folder: can't tell
+        try live()
+        XCTAssertEqual(try read().alive[key], true)
+        try live(status: "idle", updated: 0.5)                    // idle, but older than the last row
+        XCTAssertEqual(try read().alive[key], true)
+        try live(status: "idle", updated: 2)
+        XCTAssertEqual(try read().alive[key], false)
+        try live(); running = []
+        XCTAssertEqual(try read().alive[key], false)
+    }
+
+    func testOnlyATerminalSessionCloses() throws {
+        try live(); running = []
+        user(0); end(2)
+        XCTAssertFalse(kinds(try read()).contains(.closed))
+        rows = rows.map { $0.merging(["entrypoint": "cli"]) { $1 } }
+        let batch = try read()
+        XCTAssertTrue(batch.sessions[0].inTerminal)
+        XCTAssertEqual(batch.events.last?.kind, .closed)
+        XCTAssertEqual(batch.events.last?.at, t(2))
+        running = [77]
+        XCTAssertFalse(kinds(try read()).contains(.closed))
+    }
+
+    func testOldFilesAreNotRead() throws {
+        user(0); try save()
+        try FileManager.default.setAttributes([.modificationDate: t(-120)], ofItemAtPath: log.path)
+        XCTAssertEqual(try reader.read(since: t(-60), cursors: [:], now: t(1)).events, [])
+    }
+
+    func testMissingFolderThrows() {
+        XCTAssertThrowsError(try reader.read(since: t(0), cursors: [:], now: t(1)))
+    }
+
+    // MARK: Helpers
+
+    func testHelpers() throws {
+        user(0)
+        let nested = folder.appendingPathComponent("\(id)/subagents")
+        let helper: (Double) -> [String: Any] = { ["type": "assistant", "timestamp": self.stamp($0), "isSidechain": true] }
+        try save([helper(1), helper(4)], to: nested.appendingPathComponent("agent-a.jsonl"))
+        try Data(#"{"finished":true}"#.utf8).write(to: nested.appendingPathComponent("agent-a.meta.json"))
+        let second = nested.appendingPathComponent("workflows/wf/agent-b.jsonl")
+        try save([helper(2), helper(5)], to: second)
+        try FileManager.default.setAttributes([.modificationDate: t(5)], ofItemAtPath: second.path)
+
+        let batch = try read(now: 20)
+        XCTAssertEqual(Set(batch.events.dropFirst().map { "\($0.kind) \($0.at)" }), Set([
+            "\(EventKind.helperStarted(id: "agent-a")) \(t(1))", "\(EventKind.helperEnded(id: "agent-a")) \(t(4))",
+            "\(EventKind.helperStarted(id: "agent-b")) \(t(2))",
+        ]))
+        // The second never says it finished, so half an hour of silence ends it.
+        let later = try read(cursors: batch.cursors, now: 36)
+        XCTAssertEqual(kinds(later), [.helperEnded(id: "agent-b")])
+        XCTAssertEqual(later.events[0].at, t(5))
+        XCTAssertEqual(kinds(try read(cursors: batch.cursors.merging(later.cursors) { $1 }, now: 40)), [])
+    }
+}

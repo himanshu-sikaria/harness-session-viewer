@@ -1,0 +1,63 @@
+:root { --cloth: #EFE9DC; --ink: #211C17; --soft: #5E564C; --ember: #B23A1B; --flame: #E4572E; --light: #FBF8F1; color-scheme: light }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; color: var(--ink); font: 15px/1.4 -apple-system, system-ui, sans-serif }
+h1, h2, p { margin: 0 }
+button { font: inherit; color: inherit; cursor: pointer }
+button:focus-visible { outline: 3px solid #3B5BA5; outline-offset: 2px }
+
+/* main window */
+body.main { min-height: 100vh; padding: 44px 28px 28px; background: var(--cloth); display: flex; flex-direction: column; gap: 14px }
+.main > * { width: 100%; max-width: 1560px; margin-inline: auto }
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px }
+h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em }
+#waited { margin-top: 4px; font-size: 17px; color: var(--soft) }
+#problems { margin-top: 4px; font-weight: 600; color: var(--ember) }
+#empty { max-width: 46ch; margin: 12vh auto; font-size: 20px; text-align: center; color: var(--soft) }
+.switches { display: flex; flex-wrap: wrap; gap: 12px }
+.switch { display: flex; border: 2px solid var(--ink); border-radius: 3px; overflow: hidden }
+.switch button { min-height: 40px; padding: 0 16px; border: 0; background: var(--light); font-weight: 600 }
+.switch button[aria-pressed=true] { background: var(--ink); color: var(--light) }
+.switch button:focus-visible { outline-offset: -5px }
+
+.lane { display: flex; align-items: flex-start; gap: 20px }
+.cloth { flex: 1 1 0; min-width: 0 }
+.cloth canvas { display: block; width: 100%; height: 178px }
+.axis { position: sticky; top: 0; z-index: 1; background: var(--cloth) }
+.axis canvas { height: 26px }
+.lane .tag { flex: 0 0 300px; min-width: 0; padding-top: 6px }
+.tag { display: flex; flex-direction: column; align-items: flex-start; gap: 3px }
+.tool { align-self: stretch; min-height: 26px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft) }
+.close { min-height: 26px; margin-left: auto; padding: 0 9px; border: 0; border-radius: 3px; background: rgba(33, 28, 23, .08); color: var(--ink); font-weight: 600 }
+.close:hover { background: rgba(33, 28, 23, .17) }
+.dot { width: 11px; height: 11px; border-radius: 50% }
+.rooms .dot, .card .dot { border-radius: 0 }
+h2 { max-width: 100%; font-size: 20px; font-weight: 800; line-height: 1.2 }
+.title { padding: 0; border: 0; background: none; font: inherit; text-align: left; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.title:hover { text-decoration: underline; text-underline-offset: 3px }
+.status { color: var(--soft) }
+.waits .status { font-weight: 600; color: var(--ember) }
+.ask { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px }
+.answer, .later { min-height: 40px; padding: 0 12px; border-radius: 3px; font-weight: 600; white-space: nowrap }
+.answer { border: 0; background: var(--ember); color: #FFF }
+.later { border: 2px solid var(--ink); background: transparent }
+footer { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: auto; padding-top: 14px; border-top: 2px solid var(--ink); font-size: 14px }
+footer span { display: flex; align-items: center; gap: 8px }
+
+.rooms { display: grid; grid-template-columns: minmax(0, 600px); justify-content: center; gap: 30px 40px }
+@media (min-width: 960px) { .rooms { grid-template-columns: repeat(2, minmax(0, 600px)) } }
+.room canvas { display: block; width: 100%; height: auto; aspect-ratio: 252 / 186; image-rendering: pixelated }
+.room .tag { padding-top: 6px }
+@media (max-width: 760px) { .lane { flex-direction: column-reverse; align-items: stretch; gap: 4px } .lane .cloth { flex: none } .lane .tag { flex: none } .axis .tag { display: none } }
+
+/* the strip */
+body.strip { background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default }
+.ledge { position: fixed; inset: 0 }
+.ledge canvas { position: absolute; left: 0; bottom: 0; display: block; height: 350px; image-rendering: pixelated }
+.body { position: absolute; bottom: 12px; width: 78px; height: 124px; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none }
+.card { position: absolute; bottom: 140px; width: max-content; max-width: 330px; padding: 12px 14px; background: #FFF; border: 2px solid var(--ink) }
+.card:has(.waits) { border-color: var(--flame) }
+.card h2 { font-size: 16px }
+.card .ask { -webkit-line-clamp: 2 }
+.card .answer, .card .later { min-height: 34px }

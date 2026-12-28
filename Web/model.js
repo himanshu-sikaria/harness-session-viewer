@@ -1,0 +1,67 @@
+import { LooseEnds } from './bridge.js'
+
+export const TOOLS = { claude: { c: '#E9A02C', d: '#9A5F06' }, codex: { c: '#3C8A84', d: '#1D4D4A' }, antigravity: { c: '#4F72C4', d: '#263F7A' } }
+export const FLAME = '#E4572E', EMBER = '#B23A1B', INK = '#211C17'
+export const MINUTE = 60000
+
+export function dur(minutes) {
+  const m = Math.max(0, Math.floor(minutes)), h = Math.floor(m / 60), r = m % 60
+  return h ? h + '\u00a0h' + (r ? ' ' + r + '\u00a0min' : '') : r + '\u00a0min'
+}
+export function clock(ms) {
+  const t = new Date(ms), h = t.getHours()
+  return ((h + 11) % 12 + 1) + ':' + String(t.getMinutes()).padStart(2, '0') + (h < 12 ? ' am' : ' pm')
+}
+export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+export function make(tag, className, text) {
+  const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e
+}
+// Setting the same words again would make a screen reader repeat them.
+const say = (e, text) => { if (e.textContent !== text) e.textContent = text }
+
+/// The words beside a thread, under a room, or in a card. Session names and questions go in as text, never as HTML.
+export function sessionTag() {
+  const el = make('div', 'tag'), tool = make('div', 'tool'), dot = make('span', 'dot'), toolName = make('span')
+  const h2 = make('h2'), title = make('button', 'title'), status = make('p', 'status'), ask = make('p', 'ask')
+  const actions = make('div', 'actions'), answer = make('button', 'answer'), later = make('button', 'later', 'Not now'), close = make('button', 'close', 'Close')
+  let row; const send = (type) => () => row && LooseEnds.send(type, { tool: row.tool, id: row.id })
+  for (const b of [title, answer, later, close]) b.setAttribute('type', 'button')
+  title.addEventListener('click', send('open')); answer.addEventListener('click', send('open')); later.addEventListener('click', send('notNow')); close.addEventListener('click', send('close'))
+  close.setAttribute('title', 'Take it off the list until something new happens')
+  dot.setAttribute('aria-hidden', 'true'); tool.append(dot, toolName, close); h2.append(title); actions.append(answer, later); el.append(tool, h2, status, ask, actions)
+  return { el, update(r) {
+    row = r; const waits = r.state === 'needsYou'
+    dot.style.background = TOOLS[r.tool].c; say(toolName, r.toolName); say(title, r.title); say(status, r.status)
+    title.setAttribute('title', 'Open in ' + r.toolName); el.className = waits ? 'tag waits' : 'tag'
+    ask.hidden = !waits || !r.question; say(ask, r.question ?? ''); actions.hidden = !waits; close.hidden = r.state === 'working'
+    close.setAttribute('aria-label', 'Close ' + r.title); say(answer, 'Answer in ' + r.toolName)
+  } }
+}
+
+/// Calls `draw(now)` when it next needs to run. `draw` returns the wait in milliseconds, or null to stop until `wake`.
+export function drawer(draw) {
+  let on = false, timer = 0, frame = 0, inFrame = false
+  const cancel = () => { clearTimeout(timer); cancelAnimationFrame(frame); timer = frame = 0 }
+  const ask = () => { timer = 0; frame = requestAnimationFrame(run) }
+  const run = () => {
+    frame = 0; inFrame = true; const wait = draw(Date.now()); inFrame = false
+    if (on && wait !== null && !frame && !timer) timer = setTimeout(ask, Math.max(0, wait - 8))
+  }
+  return { set(v) { if (v === on) return; on = v; cancel(); if (on) ask() }, wake() { if (on && !inFrame && !frame) { cancel(); ask() } }, get on() { return on } }
+}
+
+/// Keeps one entry per session, in the snapshot's order, without rebuilding the ones already there.
+export function keyed(parent, build) {
+  const kept = new Map()
+  return { items: kept, update(rows) {
+    const keys = rows.map((r) => r.tool + r.id), want = new Set(keys)
+    for (const [k, item] of kept) if (!want.has(k)) { item.el.remove(); kept.delete(k) }
+    rows.forEach((r, i) => {
+      let item = kept.get(keys[i]); if (!item) kept.set(keys[i], item = build(r))
+      if (parent.children[i] !== item.el) parent.insertBefore(item.el, parent.children[i] ?? null)
+      item.update(r)
+    })
+    return keys.map((k) => kept.get(k))
+  } }
+}
