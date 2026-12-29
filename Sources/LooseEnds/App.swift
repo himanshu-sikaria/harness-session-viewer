@@ -14,9 +14,14 @@ import LooseEndsCore
     private var window: MainWindow!
     private var ledge: LedgePanel!
     private var bar: MenuBar!
-    private var hotKey: HotKey!
+    private var hideKey: HotKey!
+    private var jumpKey: HotKey!
+    private let panel = BarPanel()
+    private let notifier = Notifier()
     private var snapshot: Snapshot?
     private var hideAll = HideAll()
+    private var jumps = Jumps()
+    private var view = "list"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A second copy would draw a second strip and answer the same shortcut.
@@ -29,34 +34,54 @@ import LooseEndsCore
         let launch = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
         let atLogin = launch == OSType(keyAELaunchedAsLogInItem)
         let settings = UserDefaults.standard
-        settings.register(defaults: ["ledge": true, "view": "threads"])
+        settings.register(defaults: ["ledge": true, "view": "list", "cloud": false, "notify": false])
         NSApp.mainMenu = Self.menu()
 
         window = MainWindow()
-        window.page.send("view", settings.string(forKey: "view") == "rooms" ? "\"rooms\"" : "\"threads\"")
+        if let saved = settings.string(forKey: "view"), ["rooms", "threads"].contains(saved) { view = saved }
+        window.page.send("view", "\"\(view)\"")
         window.page.onMessage = { [weak self] in self?.handle($0) }
         window.onFront = { [weak self] front in self?.ledge.change { $0.windowInFront = front; if front { $0.hidden = false } } }
         window.onVisible = { [weak self] in if $0 { self?.sendWindow() } }
         ledge = LedgePanel()
         sendPlaces()
         ledge.page.onMessage = { [weak self] in self?.handle($0) }
-        hotKey = HotKey { [weak self] in self?.toggleAll() }
+        hideKey = HotKey(.hideAll) { [weak self] in self?.toggleAll() }
+        jumpKey = HotKey(.jump) { [weak self] in self?.jump() }
+        panel.onMessage = { [weak self] in self?.handle($0) }
+        panel.snapshot = { [weak self] in try? self?.snapshot?.light.json() }
+        notifier.onOpen = { [weak self] in self?.open($0) }
         bar = MenuBar()
-        bar.onOpen = { [weak self] in self?.open($0) }
+        bar.onList = { [weak self] in self?.panel.toggle(under: $0) }
+        bar.onJump = { [weak self] in self?.jump() }
+        bar.notifies = { [weak self] in self?.notifier.on ?? false }
+        bar.onNotify = { [weak self] in self.map { $0.notify(!$0.notifier.on, asked: true) } }
         bar.onWindow = { [weak self] in self?.showWindow() }
         bar.onAll = { [weak self] in self?.toggleAll() }
         bar.anythingUp = { [weak self] in self.map { $0.ledge.state.shows || $0.window.place != .closed } ?? false }
         bar.onLedge = { [weak self] in self?.toggleLedge() }
         bar.ledgeShown = { [weak self] in self?.ledge.state.shows ?? false }
         bar.onReopen = { [weak self] in self?.feed?.collector.reopenAll() }
-        bar.shortcutWorks = { [weak self] in self?.hotKey.works ?? false }
+        bar.cloudShown = { UserDefaults.standard.bool(forKey: "cloud") }
+        bar.onCloud = { [weak self] in
+            let on = !UserDefaults.standard.bool(forKey: "cloud")
+            UserDefaults.standard.set(on, forKey: "cloud")
+            self?.feed?.show(cloud: on)
+        }
+        bar.taken = { [weak self] in [("J", self?.jumpKey), ("L", self?.hideKey)].filter { $0.1?.works == false }.map(\.0) }
+        if settings.bool(forKey: "notify") { notify(true, asked: false) }
         ledge.change { $0.on = settings.bool(forKey: "ledge") }
         if !atLogin { window.show() }
 
         do {
             let folder = home.appendingPathComponent("Library/Application Support/Loose Ends")
-            feed = try Feed(store: folder.appendingPathComponent("store.sqlite"), home: home)
+            feed = try Feed(store: folder.appendingPathComponent("store.sqlite"), home: home, cloud: settings.bool(forKey: "cloud"))
             feed?.start { [weak self] in self?.show($0) }
+            feed?.claude(inFront: NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeApp)
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, isClaude = app?.bundleIdentifier == claudeApp
+                MainActor.assumeIsolated { self?.feed?.claude(inFront: isClaude) }
+            }
         } catch {
             NSApp.presentError(error)
         }
@@ -66,28 +91,37 @@ import LooseEndsCore
         showWindow()
         return false
     }
-    func applicationWillTerminate(_ notification: Notification) { feed?.collector.stop() }
+    func applicationWillTerminate(_ notification: Notification) { feed?.stop() }
 
     private func show(_ snapshot: Snapshot) {
         self.snapshot = snapshot
         bar.update(snapshot)
-        if let json = try? snapshot.light.json() { ledge.page.send("snapshot", json) }
+        feed?.cloud(waits: cloudWaits(snapshot))
+        if let json = try? snapshot.light.json() { ledge.page.send("snapshot", json); panel.update(json) }
+        notifier.update(snapshot, looking: window.place == .front || panel.isShown)
         if window.isVisible { sendWindow() }
     }
     private func sendWindow() {
-        if let json = try? snapshot?.json() { window.page.send("snapshot", json) }
+        // Only Threads draws the history.
+        if let json = try? (view == "threads" ? snapshot : snapshot?.light)?.json() { window.page.send("snapshot", json) }
     }
 
     private func handle(_ message: PageMessage) {
         switch message {
-        case .open(let key): open(key)
+        case .open(let key): panel.close(); open(key)
         case .notNow(let key): if known(key) != nil { feed?.collector.notNow(key) }
         // Closed as of what you were looking at, so a question that came in just now still shows.
         case .close(let key): if known(key) != nil, let seen = snapshot?.now { feed?.collector.close(key, at: seen) }
         case .place(let key, let x): if known(key) != nil { keepPlace(key, x) }
-        case .view(let name): UserDefaults.standard.set(name, forKey: "view")
+        case .view(let name):
+            view = name
+            UserDefaults.standard.set(name, forKey: "view")
+            sendWindow()
         case .hits(let rects): ledge.setHits(rects)
-        case .ready: break
+        case .reopen: feed?.collector.reopenAll()
+        case .window: panel.close(); showWindow()
+        case .menu: panel.close(); bar.showMenu()
+        case .ready, .size: break
         }
     }
     /// Where you dragged each character. Sessions that are gone are dropped here.
@@ -105,7 +139,27 @@ import LooseEndsCore
     private func known(_ key: SessionKey) -> Row? { snapshot?.sessions.first { $0.key == key } }
     private func open(_ key: SessionKey) {
         guard let row = known(key) else { return }
-        LooseEnds.open(opening(for: SessionInfo(key: key, title: row.title, folder: "", inTerminal: row.inTerminal), claude: ClaudeSessions(home: home)))
+        let info = SessionInfo(key: key, title: row.title, folder: "", inTerminal: row.inTerminal), sessions = ClaudeSessions(home: home)
+        // Finding where a stopped session lives can mean reading many files, so not on the main thread.
+        Task {
+            let place = await Task.detached(priority: .userInitiated) { opening(for: info, claude: sessions) }.value
+            LooseEnds.open(place)
+        }
+    }
+    /// With nobody waiting there is nowhere to go, so the list opens instead.
+    private func jump() {
+        if let key = jumps.next(snapshot) { panel.close(); open(key) } else if let button = bar.button { panel.toggle(under: button) }
+    }
+    private func notify(_ on: Bool, asked: Bool) {
+        Task {
+            let works = await notifier.turn(on: on)
+            if asked { UserDefaults.standard.set(works, forKey: "notify") }
+            guard asked, on, !works else { return }
+            let alert = NSAlert()
+            alert.messageText = "macOS doesn't let Loose Ends show notifications"
+            alert.informativeText = "Turn them on in System Settings, under Notifications, and choose this again."
+            alert.runModal()
+        }
     }
     /// Coming to the front ends the hiding. macOS may not let the window come to the front, and then the strip is still needed.
     private func showWindow() {

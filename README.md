@@ -7,21 +7,35 @@ A small Mac app for Claude Code, Codex and Antigravity.</p>
 
 You start a few agents, switch to something else, and one of them stops to ask a question. Twenty minutes later it is still waiting. Loose Ends shows all your sessions in one place and makes the waiting ones easy to spot.
 
-It runs entirely on your Mac. It only reads the files these tools already keep, and it makes no network connections.
+It runs entirely on your Mac. It only reads the files these tools already keep, and it makes no network connections. The one exception is [cloud sessions](#cloud-sessions), which are off until you turn them on.
 
-## Three ways to look
+## Four ways to look
 
-### Threads: where the time went
+### List: who needs you, at a glance
 
-![Threads view: one line per session. Threads are tight while an agent works and hang loose in red while it waits.](docs/images/threads.png)
+![List view: sessions grouped under Needs you, Working and Finished. The waiting one shows its question with Answer and Not now buttons.](docs/images/list.png)
 
-One thread per session, over the last 40 minutes or the whole day. It is tight while the agent works, and hangs loose and red while the agent waits for you. Small marks show each step, and branches show helpers (subagents).
+One line per session, with the ones that need you on top. Each line shows what the agent is doing, its folder, and how many steps of its plan are done if it keeps a list. Nothing here moves.
+
+<img src="docs/images/panel.png" alt="The same list in a small dark panel under the menu bar icon." width="380" align="right">
+
+**The same list drops down from the menu bar**, so you can jump to a question or tidy up without opening the window. You still answer in the tool itself. Click the icon to open it, and press Escape or click elsewhere to close it.
+
+The app follows your Mac's light or dark look.
+
+<br clear="right">
 
 ### Rooms: what is happening right now
 
 ![Rooms view: each session is a small room with a pixel-art character.](docs/images/rooms.png)
 
 Every session gets a room. The character stands at the bookshelf when it is reading, at the machines when it is running commands, at the desk when it is changing files, and at the phone when it is using another app. When it needs you, it comes forward and waves.
+
+### Threads: where the time went
+
+![Threads view: one line per session. Threads are tight while an agent works and hang loose in red while it waits.](docs/images/threads.png)
+
+One thread per session, over the last 40 minutes or the whole day. It is tight while the agent works, and hangs loose and red while the agent waits for you. Small marks show each step, and branches show helpers (subagents).
 
 ### Ledge: a strip along the bottom of your screen
 
@@ -40,13 +54,28 @@ Session names and questions stay hidden until you point at someone, so nothing p
 | | |
 |---|---|
 | **Control-Option-L** | Hides the strip and the window from anywhere. Press again to bring them back. |
-| **Menu bar** | Shows how many sessions need you, and for how long. |
+| **Control-Option-J** | Goes straight to the session that has waited longest. Press again within a minute for the next one. If nobody is waiting, it opens the list. |
+| **In the list** | Arrow keys or Tab to move, Return to open, **N** for Not now, **X** for Close. |
+| **Menu bar** | Shows how many sessions need you, and for how long. Click it for the list, or right-click for the settings. |
+| **Notify When One Needs Me** | A silent notification with the session's name, ten seconds after it starts to wait. Off until you turn it on in the settings menu. |
 | **Not now** | Clears the red mark until the agent asks something new. |
 | **Close** | Takes a session off every view until something new happens in it. The session itself is not touched. |
 
+### Cloud sessions
+
+Claude Code sessions that run in the cloud can stand next to the ones on your Mac, with a small cloud to tell them apart. Choose **Show Cloud Sessions** in the settings menu. You need Claude Code installed and signed in.
+
+- Click one to open it in the Claude app, or in your browser if you don't have the app.
+- You see whether it is working, finished or waiting for you, but not each step.
+- The list is refreshed every 5 to 30 seconds while something is going on, most often when one waits for you, and every 2 minutes otherwise.
+- A session you archive or delete there leaves here too.
+- Remote Control sessions are left out, because they run on a computer and not in the cloud.
+
+Loose Ends gets the list by asking the `claude` program on your Mac, through a feature that Anthropic marks as internal. An update can break it. If that happens, the app says it can't read cloud sessions and carries on with the rest.
+
 ## Install
 
-You need macOS 14 or later and Apple's command line tools (`xcode-select --install`) with a recent Swift (it was built with 6.3). There are no other dependencies.
+You need macOS 14 or later and Apple's command line tools (`xcode-select --install`) with a recent Swift (it was built with 6.3). There are no other dependencies. If you have `zstd` (`brew install zstd`), Codex sessions whose logs were compressed show their steps as well.
 
 Download or clone this repository, open a terminal in its folder, and run:
 
@@ -65,14 +94,14 @@ You don't need all three tools. Any that aren't installed are skipped.
 | **Reads** | `~/.claude/projects`, `~/.claude/sessions`, `~/.codex`, `~/.gemini/antigravity`, and the Claude desktop app's session list when you click a session. It never writes to them. |
 | **Stores** | Session names, folders and event times for the last 4 days, in `~/Library/Application Support/Loose Ends`. |
 | **Never stores** | Your conversations. A waiting question is held in memory only. |
-| **Sends** | Nothing. |
+| **Sends** | Nothing, unless you turn on cloud sessions. Then it runs your own `claude` program, which asks Anthropic for the list of your cloud sessions with its own sign-in. Loose Ends never sees that sign-in, and sends no prompt. |
 
 One exception to know about: Codex names a session after your first message. If you haven't renamed it, up to 80 characters of its first line are stored as the session's name.
 
 ## What it can't see
 
-- Claude chats, and Claude Code sessions that run in the cloud. They leave nothing on your Mac to read.
-- Permission prompts in Claude Code and Antigravity. Those sessions may show as working while they wait.
+- Claude chats. They leave nothing on your Mac to read.
+- Most permission prompts. They are seen in Claude Code when it runs in a terminal, and in cloud sessions. In the Claude desktop app, Codex and Antigravity, a session may show as working while it waits for one.
 - The tools' file formats are undocumented and can change in an update. If one can't be read, the app says so and the others carry on.
 
 It decides that an agent is waiting mostly by whether it ended with a question, so it will sometimes be wrong.

@@ -42,6 +42,10 @@ final class SessionOpenerTests: XCTestCase {
         XCTAssertEqual(opening(info(.claude, "abc", terminal: true)), .terminal(pid: 34))
         XCTAssertEqual(opening(info(.codex, "abc", terminal: true)), .terminal(pid: nil))
     }
+    func testACloudSessionOpensInTheClaudeAppAndOnlyWithoutItInTheBrowser() {
+        XCTAssertEqual(opening(info(.cloud, "session_01Ab")), .link(URL(string: "claude://code/session_01Ab")!, otherwise: URL(string: "https://claude.ai/code/session_01Ab")!))
+        for id in ["", "../settings", "session_1?x=1", "x/y", "main-window"] { XCTAssertEqual(opening(info(.cloud, id)), .app(bundleID: "com.anthropic.claudefordesktop"), id) }
+    }
     func testAnIdCannotAddToALink() throws {
         XCTAssertEqual(opening(info(.codex, "a&x=1")), .app(bundleID: "com.openai.codex"))
         XCTAssertEqual(opening(info(.codex, "../settings")), .app(bundleID: "com.openai.codex"))

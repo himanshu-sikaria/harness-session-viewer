@@ -34,6 +34,29 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(make([old]).waitedMinutes, 10)
     }
 
+    func testProgressShowsOnlyWhileThereIsSomethingLeftToDo() {
+        func shown(_ kind: EventKind, _ progress: TaskCount?) -> TaskCount? {
+            var one = session("a", (5, kind)); one.progress = progress
+            return make([one]).light.sessions.first?.progress
+        }
+        XCTAssertEqual(shown(.turnStarted(byUser: true), TaskCount(done: 4, total: 7)), TaskCount(done: 4, total: 7))
+        XCTAssertEqual(shown(.turnEnded(asks: .box), TaskCount(done: 4, total: 7)), TaskCount(done: 4, total: 7))
+        XCTAssertNil(shown(.turnEnded(asks: nil), TaskCount(done: 4, total: 7)))
+        XCTAssertNil(shown(.turnStarted(byUser: true), TaskCount(done: 0, total: 0)))
+        XCTAssertNil(shown(.turnStarted(byUser: true), TaskCount(done: 1, total: 1)))
+    }
+
+    func testARowNamesItsFolderUnlessTheTitleAlreadyDoes() {
+        func folder(_ path: String, title: String = "T") -> String? {
+            let key = SessionKey(tool: .claude, id: "a")
+            return make([SessionInput(info: SessionInfo(key: key, title: title, folder: path, inTerminal: false),
+                                      events: [SessionEvent(key: key, at: ago(1), kind: .turnStarted(byUser: true), source: "e")], notNow: [], alive: true, question: nil)]).light.sessions.first?.folder
+        }
+        XCTAssertEqual(folder("/tmp/example-shop"), "example-shop")
+        for none in ["", "/"] { XCTAssertNil(folder(none), none) }
+        XCTAssertNil(folder("/tmp/example-shop", title: "example-shop"))
+    }
+
     func testOrder() {
         let rows = make([
             session("closed", (9, .turnStarted(byUser: true)), (8, .closed)),
@@ -80,6 +103,8 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(status(session("a", (12, .turnEnded(asks: nil)), (10, .closed))), "Closed 10 min ago")
         XCTAssertEqual(status(session("a", (1, .turnStarted(byUser: true)))), "Getting started")
         XCTAssertEqual(status(session("a", (1, .turnStarted(byUser: true)), (0.5, .step(.edit)), (0.4, .helperStarted(id: "1")))), "Changing a file, with 1 helper")
+        XCTAssertEqual(status(session("a", (3, .turnStarted(byUser: true)), (2, .helperStarted(id: "1")), (1, .turnEnded(asks: nil)))), "1 helper still working")
+        XCTAssertEqual(status(session("a", (3, .turnStarted(byUser: true)), (2, .helperStarted(id: "1")), (2, .helperStarted(id: "2")), (1, .turnEnded(asks: nil)))), "2 helpers still working")
         let phrases: [StepKind: String] = [.run: "Running a command", .read: "Reading a file", .edit: "Changing a file", .app: "Using an app"]
         for (kind, phrase) in phrases { XCTAssertEqual(status(session("a", (1, .turnStarted(byUser: true)), (0.5, .step(kind)))), phrase) }
     }

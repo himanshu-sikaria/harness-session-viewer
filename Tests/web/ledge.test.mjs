@@ -92,6 +92,11 @@ test('an open card covers nobody, and pointing at a neighbour switches to them',
     assert.ok(card.y >= 0 && card.y + card.h >= one.y - 1, 'and no gap to lose the pointer in')
   }
 })
+test('a cloud character has a small cloud on the shelf, whatever it is doing', () => {
+  const marks = (tool, state) => { const p = page({ now }), root = p.el(), v = mountLedge(root); v.update({ now, sessions: [{ ...s('a', state, 1), tool }] }); v.setVisible(true); p.run(500)
+    const ops = root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')); return last.filter((o) => o[0] === 'fillRect' && o[2] >= 338 && o[3] <= 4).map((o) => o[2] + o[4]) }
+  for (const state of ['working', 'needsYou', 'yourTurn']) { const cloud = marks('cloud', state); assert.ok(cloud.length > 10, state); assert.ok(Math.max(...cloud) <= 350, 'inside the strip'); assert.equal(marks('claude', state).length, 0) }
+})
 test('subagents stay off the strip', () => {
   const ops = settled('working').root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect'))
   assert.equal(last.filter((o) => o[0] === 'drawImage').length, 1, 'one character, though it has three helpers')

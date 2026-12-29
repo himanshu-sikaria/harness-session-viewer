@@ -55,6 +55,28 @@ final class CodexReaderTests: XCTestCase {
         XCTAssertEqual(kinds(try read(batch.cursors)), [])
     }
 
+    /// A long command says nothing for a while, but its log keeps growing.
+    func testAnOpenTurnIsAliveWhileItsLogStillGrows() throws {
+        func log(changed minute: Double) throws { try FileManager.default.setAttributes([.modificationDate: t(minute)], ofItemAtPath: self.log().path) }
+        try thread(); start(0); item(1, "CommandExecution", "i"); try save(); try log(changed: 44)
+        let batch = try read(now: 45), key = batch.sessions[0].key
+        XCTAssertEqual(batch.alive, [key: true])
+        XCTAssertEqual(timeline(batch.events, notNow: [], alive: batch.alive[key], now: t(45)).state, .working)
+        XCTAssertEqual(try read(batch.cursors, now: 45).alive, [key: true], "with nothing new to read")
+        XCTAssertEqual(try read(batch.cursors, now: 80).alive, [:], "it may have died")
+        start(0); end(3); try save(); try log(changed: 44)
+        XCTAssertEqual(try read(now: 45).alive, [:])
+    }
+
+    func testThePlanIsCounted() throws {
+        try thread(); start(0)
+        add(1, "response_item", ["type": "function_call", "name": "update_plan", "call_id": "p", "arguments": #"{"plan":[{"step":"Secret","status":"completed"},{"step":"b","status":"in_progress"}]}"#])
+        try save()
+        let batch = try read()
+        XCTAssertEqual(batch.progress[key], TaskCount(done: 1, total: 2))
+        XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true)])
+    }
+
     func testFinalQuestion() throws {
         try thread(); start(0); end(3, "Done.\nShip it?"); try save()
         let batch = try read()
@@ -154,10 +176,18 @@ final class CodexReaderTests: XCTestCase {
         XCTAssertEqual(kinds(try read(batch.cursors)), [])
     }
 
+    func testZstdIsFoundWhereverHomebrewPutsIt() throws {
+        let tool = home.appendingPathComponent("zstd")
+        try "#!/bin/sh\necho".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        XCTAssertEqual(CodexReader.zstd(in: [home.appendingPathComponent("nowhere"), tool]), tool)
+        XCTAssertNil(CodexReader.zstd(in: [home.appendingPathComponent("nowhere")]))
+    }
+
     func testMissingZstdStillListsTheSession() throws {
         try thread(updated: 3)
         try Data([1, 2, 3]).write(to: log().appendingPathExtension("zst"))
-        reader = CodexReader(home: home, zstd: URL(fileURLWithPath: "/nowhere/zstd"))
+        reader = CodexReader(home: home, zstd: nil)
         let batch = try read()
         XCTAssertEqual(batch.sessions.count, 1)
         XCTAssertEqual(kinds(batch), [.turnEnded(asks: nil)])

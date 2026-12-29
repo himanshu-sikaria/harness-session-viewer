@@ -52,11 +52,12 @@ final class ClaudeReaderTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try lines(rows ?? self.rows).write(to: url)
     }
-    private func live(status: String = "busy", updated: Double = 0, pid: Int = 77) throws {
+    private func live(status: String = "busy", updated: Double = 0, pid: Int = 77, waitingFor: String? = nil) throws {
         let dir = home.appendingPathComponent(".claude/sessions")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["pid": pid, "sessionId": id, "status": status,
-            "statusUpdatedAt": Int(t(updated).timeIntervalSince1970 * 1000)]).write(to: dir.appendingPathComponent("\(pid).json"))
+        var fields: [String: Any] = ["pid": pid, "sessionId": id, "status": status, "statusUpdatedAt": Int(t(updated).timeIntervalSince1970 * 1000)]
+        fields["waitingFor"] = waitingFor
+        try JSONSerialization.data(withJSONObject: fields).write(to: dir.appendingPathComponent("\(pid).json"))
     }
     private func read(cursors: [String: Int64] = [:], now: Double = 60) throws -> Batch {
         try save()
@@ -70,7 +71,7 @@ final class ClaudeReaderTests: XCTestCase {
         let store = try Store(url: home.appendingPathComponent("store.sqlite"))
         func state(_ now: Double) throws -> State {
             let batch = try read(now: now)
-            try store.save(sessions: batch.sessions, events: batch.events, cursors: [:])
+            try store.save(sessions: batch.sessions, events: batch.events)
             return timeline(try store.events(since: t(-60))[key] ?? [], notNow: [], alive: batch.alive[key], now: t(now)).state
         }
         func reply(_ minute: Double) { user(minute, "Go", ["origin": ["kind": "human"], "entrypoint": "cli"]) }
@@ -162,13 +163,13 @@ final class ClaudeReaderTests: XCTestCase {
     func testInterruptedTurnEnds() throws {
         user(0); tool(1, "Bash")
         add("user", 2, content: [["type": "text", "text": "[Request interrupted by user for tool use]"]])
-        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true), .step(.run), .turnEnded(asks: nil)])
+        XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true), .step(.run), .turnStopped])
     }
 
     func testApiErrorEndsTheTurn() throws {
         user(0)
         add("assistant", 1, content: [["type": "text", "text": "Error?"]], message: ["stop_reason": "stop_sequence"], ["isApiErrorMessage": true])
-        XCTAssertEqual(kinds(try read()).last, .turnEnded(asks: nil))
+        XCTAssertEqual(kinds(try read()).last, .turnStopped)
     }
 
     func testBackgroundNoticeIsNotYou() throws {
@@ -217,6 +218,87 @@ final class ClaudeReaderTests: XCTestCase {
         user(0); tool(1, "ExitPlanMode", id: "p", input: ["plan": "Secret plan"]); result(2, id: "p")
         let batch = try read()
         XCTAssertEqual(kinds(batch).suffix(2), [.askOpened(.plan, id: "p"), .askClosed(id: "p")])
+    }
+
+    // MARK: Permission prompts, which only the status file shows
+
+    private func now(_ events: [SessionEvent], _ minute: Double) -> Timeline { timeline(events, notNow: [], alive: true, now: t(minute)) }
+
+    func testAPermissionPromptNeedsYouUntilItIsAnswered() throws {
+        user(0); tool(1, "Bash"); try live(status: "waiting", updated: 2, waitingFor: "permission prompt")
+        let asked = try read()
+        XCTAssertEqual(now(asked.events, 3).state, .needsYou)
+        XCTAssertEqual(now(asked.events, 3).spans.last?.ask, .permission)
+        XCTAssertEqual(now(asked.events, 3).since, t(2))
+        XCTAssertEqual(try read(cursors: asked.cursors).events, [], "said once")
+        try live(updated: 6)
+        let answered = try read(cursors: asked.cursors)
+        XCTAssertEqual(now(asked.events + answered.events, 7).state, .working)
+    }
+
+    func testEveryKindOfPermissionPromptCountsAndAnOpenDialogDoesNot() throws {
+        user(0); tool(1, "Bash")
+        for (reason, state) in [("permission prompt", State.needsYou), ("sandbox request", .needsYou), ("worker request", .needsYou), ("dialog open", .working), ("something new", .working)] {
+            reader = ClaudeReader(home: home, startedAt: { [unowned self] _ in began })
+            try live(status: "waiting", updated: 2, waitingFor: reason)
+            XCTAssertEqual(now(try read().events, 3).state, state, reason)
+        }
+    }
+
+    func testAPromptAnsweredWhileTheAppWasOffIsClosed() throws {
+        user(0); tool(1, "Bash"); try live(status: "waiting", updated: 2, waitingFor: "permission prompt")
+        let before = try read()
+        reader = ClaudeReader(home: home, startedAt: { [unowned self] _ in began })
+        try live(updated: 6)
+        XCTAssertEqual(now(before.events + (try read()).events, 7).state, .working)
+    }
+
+    func testAQuestionInItsOwnDialogStaysAQuestion() throws {
+        user(0); tool(1, "AskUserQuestion", id: "q", input: ["questions": [["question": "Red or blue?"]]])
+        try live(status: "waiting", updated: 1.1, waitingFor: "permission prompt")
+        XCTAssertEqual(now(try read().events, 3).spans.last?.ask, .question)
+    }
+
+    // MARK: How far along its own list it is
+
+    private func progress() throws -> TaskCount? { try read().progress[key] }
+
+    func testTheTaskListIsCounted() throws {
+        user(0); for i in 1...3 { tool(1, "TaskCreate", id: "c\(i)", input: ["subject": "Secret"]) }
+        XCTAssertEqual(try progress(), TaskCount(done: 0, total: 3))
+        tool(2, "TaskUpdate", input: ["taskId": "1", "status": "completed"]); tool(2, "TaskUpdate", input: ["taskId": "2", "status": "in_progress"])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 3))
+        tool(3, "TaskUpdate", input: ["taskId": "3", "status": "deleted"])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 2))
+    }
+
+    func testANewTaskListStartsOnceTheLastOneIsDone() throws {
+        user(0); tool(1, "TaskCreate"); tool(2, "TaskUpdate", input: ["taskId": "1", "status": "completed"]); tool(3, "TaskCreate")
+        XCTAssertEqual(try progress(), TaskCount(done: 0, total: 1))
+        tool(4, "TaskUpdate", input: ["taskId": "2", "status": "completed"])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 1))
+    }
+
+    func testATaskFromBeforeTheReadStillCounts() throws {
+        user(0); tool(1, "TaskUpdate", input: ["taskId": "7", "status": "completed"]); tool(2, "TaskUpdate", input: ["taskId": "8", "status": "in_progress"])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 2))
+    }
+
+    func testTheOlderTodoListIsCounted() throws {
+        user(0); tool(1, "TodoWrite", input: ["todos": [["content": "Secret", "status": "completed"], ["content": "b", "status": "pending"]]])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 2))
+    }
+
+    func testTheDesktopAppsListIsCounted() throws {
+        let name = "mcp__ccd_turn__update_plan"
+        user(0); tool(1, name, input: ["items": [["content": "a", "status": "in_progress"], ["content": "b", "status": "pending"], ["content": "c", "status": "pending"]]])
+        XCTAssertEqual(try progress(), TaskCount(done: 0, total: 3))
+        tool(2, name, input: ["advance": true])
+        XCTAssertEqual(try progress(), TaskCount(done: 1, total: 3))
+        tool(3, name, input: ["done": [2, 9], "start": 3])
+        XCTAssertEqual(try progress(), TaskCount(done: 2, total: 3))
+        tool(4, "mcp__ccd_turn__wrap_up", input: ["recap": "x"])
+        XCTAssertEqual(try progress(), TaskCount(done: 0, total: 0), "the list is over")
     }
 
     /// The question may have been asked before the part of the log being read.
@@ -296,7 +378,47 @@ final class ClaudeReaderTests: XCTestCase {
         XCTAssertThrowsError(try reader.read(since: t(0), cursors: [:], now: t(1)))
     }
 
+    func testAnIdleSessionIsAliveWhileAHelperRuns() throws {
+        user(0); end(3); try save(); try live(status: "idle", updated: 4)
+        let file = folder.appendingPathComponent("\(id)/subagents/agent-a.jsonl")
+        try save([["type": "assistant", "timestamp": stamp(1), "isSidechain": true]], to: file)
+        XCTAssertEqual(try read().alive[key], true)
+        try Data(#"{"finished":true}"#.utf8).write(to: file.deletingPathExtension().appendingPathExtension("meta.json"))
+        XCTAssertEqual(try read().alive[key], false)
+        try FileManager.default.removeItem(at: file.deletingPathExtension().appendingPathExtension("meta.json"))
+        running = []
+        XCTAssertEqual(try read().alive[key], false, "its process is gone, and its helpers with it")
+    }
+
     // MARK: Helpers
+
+    func testOnlyTheFoldersThatChangedAreRead() throws {
+        let other = home.appendingPathComponent(".claude/projects/-tmp-other/two.jsonl"), projects = home.appendingPathComponent(".claude/projects")
+        user(0); let before = try read().cursors
+        user(5, "More"); try save()
+        try save([rows[0].merging(["sessionId": "two"]) { $1 }], to: other)
+        func found(_ changed: [String]?) throws -> [String] {
+            try reader.read(since: t(-60), cursors: before, now: t(60), changed: changed?.map { projects.appendingPathComponent($0) }).sessions.map(\.key.id).sorted()
+        }
+        XCTAssertEqual(try found(["-tmp-other/"]), ["two"]); XCTAssertEqual(try found(["-tmp-project"]), [id])
+        XCTAssertEqual(try found(["-tmp-project/\(id)/subagents"]), [id], "something inside it")
+        XCTAssertEqual(try found([""]), [id, "two"], "a new folder shows as a change in the one above"); XCTAssertEqual(try found(nil), [id, "two"])
+        XCTAssertEqual(try found([]), []); XCTAssertEqual(try found(["-tmp"]), [], "only whole names count")
+    }
+
+    func testAllFoldersAreLookedThroughOnlyOnceAMinute() throws {
+        user(0); let before = try read(now: 60).cursors
+        let other = home.appendingPathComponent(".claude/projects/-tmp-other/two.jsonl")
+        user(5, "More"); try save(); try save([rows[0].merging(["sessionId": "two"]) { $1 }], to: other)
+        func found(_ minute: Double, _ changed: [URL]? = nil) throws -> [String] {
+            try reader.read(since: t(-60), cursors: before, now: t(minute), changed: changed).sessions.map(\.key.id).sorted()
+        }
+        XCTAssertEqual(try found(60.5), [id], "the folders with something going on are looked at every time")
+        XCTAssertEqual(try found(61), [id, "two"])
+        try save([rows[0].merging(["sessionId": "three"]) { $1 }], to: home.appendingPathComponent(".claude/projects/-tmp-third/three.jsonl"))
+        XCTAssertEqual(try found(61.2), [id, "two"]); XCTAssertEqual(try found(61.3, [home.appendingPathComponent(".claude/projects/-tmp-third")]), ["three"])
+        XCTAssertEqual(try found(61.4), [id, "three", "two"], "and from then on")
+    }
 
     func testHelpers() throws {
         user(0)

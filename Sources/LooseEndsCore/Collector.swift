@@ -3,7 +3,7 @@ import Foundation
 
 extension Tool {
     public var name: String {
-        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .antigravity: "Antigravity" }
+        switch self { case .claude: "Claude Code"; case .cloud: "Claude cloud"; case .codex: "Codex"; case .antigravity: "Antigravity" }
     }
 }
 
@@ -11,7 +11,7 @@ extension Tool {
 /// Everything mutable is touched on `queue`, except what the lock guards.
 public final class Collector: @unchecked Sendable {
     /// Four days, so a question from Friday is still there on Monday.
-    private static let keeps: TimeInterval = 96 * 3600
+    static let keeps: TimeInterval = 96 * 3600
     private let readers: [SessionReader]
     private let store: Store
     private let every: TimeInterval
@@ -24,6 +24,7 @@ public final class Collector: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var stream: FSEventStreamRef?
     private var pruned = Date.distantPast
+    private var hidden: Set<Tool> = []
 
     private let lock = NSLock()
     private var _stopped = false
@@ -31,6 +32,9 @@ public final class Collector: @unchecked Sendable {
     private var _problems: [Tool: String] = [:]
     private var _questions: [SessionKey: String] = [:]
     private var _alive: [SessionKey: Bool] = [:]
+    private var _progress: [SessionKey: TaskCount] = [:]
+    private var _endings: [SessionKey: Ending] = [:]
+    private var _present: [Tool: Set<SessionKey>] = [:]
 
     public convenience init(readers: [SessionReader], store: Store) {
         self.init(readers: readers, store: store, every: 10)
@@ -48,6 +52,7 @@ public final class Collector: @unchecked Sendable {
     public var problems: [Tool: String] { lock.withLock { _problems } }
     /// The latest question's words, kept in memory only.
     public func question(for key: SessionKey) -> String? { lock.withLock { _questions[key] } }
+    public func progress(for key: SessionKey) -> TaskCount? { lock.withLock { _progress[key] } }
     public func alive(for key: SessionKey) -> Bool? { lock.withLock { _alive[key] } }
 
     /// Loads the last 40 minutes, then the day, then the days before it, in case a question is still open from then.
@@ -64,7 +69,7 @@ public final class Collector: @unchecked Sendable {
     private func load(_ passes: [Double]) {
         guard !stopped else { return }
         guard let hours = passes.first else { return startTimer() }
-        for reader in readers where !stopped { read(reader, hours: hours, fresh: true) }
+        for reader in readers where !stopped && !hidden.contains(reader.tool) { read(reader, hours: hours, fresh: true) }
         onChange()
         queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.load(Array(passes.dropFirst())) }
     }
@@ -88,10 +93,10 @@ public final class Collector: @unchecked Sendable {
     /// What the store holds now. Call it from `onChange` or `later`, which run on the collector's queue.
     public func snapshot(now: Date = Date()) throws -> Snapshot {
         let events = try store.events(since: now.addingTimeInterval(-Self.keeps))
-        let closed = try store.closed()
-        let inputs = try store.sessions().map { info in
+        let closed = try store.closed(), (present, endings) = lock.withLock { (_present, _endings) }
+        let inputs = try store.sessions().filter { !hidden.contains($0.key.tool) && present[$0.key.tool]?.contains($0.key) != false }.map { info in
             SessionInput(info: info, events: events[info.key] ?? [], notNow: try store.notNow(info.key),
-                         alive: alive(for: info.key), question: question(for: info.key), closed: closed[info.key])
+                         alive: alive(for: info.key), question: question(for: info.key), closed: closed[info.key], progress: progress(for: info.key), ending: endings[info.key])
         }
         return makeSnapshot(inputs, problems: problems, now: now)
     }
@@ -118,14 +123,34 @@ public final class Collector: @unchecked Sendable {
         }
     }
 
+    /// A hidden tool is neither read nor shown. What the store knows about it stays there.
+    public func show(_ tool: Tool, _ on: Bool) {
+        queue.async { [self] in
+            guard hidden.contains(tool) == on else { return }
+            if on { hidden.remove(tool) } else { hidden.insert(tool) }
+            failures[tool] = nil
+            lock.withLock { _problems[tool] = nil }
+            if timer != nil { refresh(on ? readers.filter { $0.tool == tool } : []) }   // before that, loading takes care of it
+        }
+    }
+
+    /// For a reader that has something new and no files to show it.
+    public func readNow(_ tool: Tool) {
+        queue.async { [self] in
+            failures[tool]?.next = .distantPast
+            refresh(readers.filter { $0.tool == tool })
+        }
+    }
+
     public func later(_ seconds: TimeInterval, _ work: @escaping @Sendable () -> Void) {
         queue.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    private func refresh(_ readers: [SessionReader]) {
+    /// `changed`: where in each reader's folders something happened, if that is why we are here.
+    private func refresh(_ readers: [SessionReader], changed: [Tool: [URL]]? = nil) {
         let now = Date()
-        let due = readers.filter { (failures[$0.tool]?.next ?? .distantPast) <= now }
-        for reader in due { read(reader, hours: 24, fresh: false) }
+        let due = readers.filter { !hidden.contains($0.tool) && (failures[$0.tool]?.next ?? .distantPast) <= now }
+        for reader in due { read(reader, hours: 24, fresh: false, changed: changed?[reader.tool]) }
         if now.timeIntervalSince(pruned) > 3600 {
             try? store.prune(before: now.addingTimeInterval(-Self.keeps))
             pruned = now
@@ -133,23 +158,26 @@ public final class Collector: @unchecked Sendable {
         onChange()
     }
 
-    private func read(_ reader: SessionReader, hours: Double, fresh: Bool) {
+    private func read(_ reader: SessionReader, hours: Double, fresh: Bool, changed: [URL]? = nil) {
         let now = Date(), tool = reader.tool
         func attempt() throws -> Batch {
-            try reader.read(since: now.addingTimeInterval(-hours * 3600), cursors: fresh ? [:] : cursors[tool] ?? [:], now: now)
+            try reader.read(since: now.addingTimeInterval(-hours * 3600), cursors: fresh ? [:] : cursors[tool] ?? [:], now: now, changed: changed)
         }
         do {
             // A tool that is just opening or closing its database can turn one read away.
             let batch: Batch
             do { batch = try attempt() } catch { Thread.sleep(forTimeInterval: 0.05); batch = try attempt() }
-            try store.save(sessions: batch.sessions, events: batch.events, cursors: batch.cursors)
+            try store.save(sessions: batch.sessions, events: batch.events)
             // Only now is it safe to move on from these rows.
             cursors[tool, default: [:]].merge(batch.cursors) { $1 }
             failures[tool] = nil
             lock.withLock {
                 _problems[tool] = nil
                 for (key, asked) in batch.questions { _questions[key] = asked.last?.text }
+                _progress.merge(batch.progress) { $1 }
                 _alive = _alive.filter { $0.key.tool != tool }.merging(batch.alive) { $1 }
+                _endings = _endings.filter { $0.key.tool != tool }.merging(batch.endings) { $1 }
+                _present[tool] = batch.present
             }
         } catch {
             let count = failures[tool]?.count ?? 0
@@ -178,11 +206,15 @@ public final class Collector: @unchecked Sendable {
     }
 
     private func changed(_ paths: [String]) {
-        refresh(readers.filter { reader in
-            // Events come with links resolved (/private/var), so compare the same way.
-            let roots = reader.roots.map { realpath($0.path) }
-            return paths.contains { path in roots.contains { path.hasPrefix($0) } }
-        })
+        var places: [Tool: [URL]] = [:]
+        for reader in readers {
+            for root in reader.roots {
+                // Events come with links resolved (/private/var), so compare the same way, and pass them on the way the reader knows them.
+                let real = realpath(root.path)
+                for path in paths where path.hasPrefix(real) { places[reader.tool, default: []].append(URL(fileURLWithPath: root.path + path.dropFirst(real.count))) }
+            }
+        }
+        refresh(readers.filter { places[$0.tool] != nil }, changed: places)
     }
 
     private func realpath(_ path: String) -> String {

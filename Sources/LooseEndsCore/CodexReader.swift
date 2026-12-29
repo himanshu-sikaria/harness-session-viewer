@@ -5,7 +5,7 @@ public final class CodexReader: SessionReader {
     public var roots: [URL] { [root] }
 
     private let root: URL
-    private let zstd: URL
+    private let zstd: URL?
 
     private struct Thread {
         let id: String, title: String, folder: String, log: URL
@@ -15,11 +15,16 @@ public final class CodexReader: SessionReader {
 
     /// Questions waiting for your next turn, by thread.
     private var waiting: [String: Set<String>] = [:]
-    /// Child threads whose latest turn is still going.
+    /// Threads whose latest turn is still going.
     private var busy: [String: Bool] = [:]
     private var closed: [String: Date] = [:]
 
-    public init(home: URL, zstd: URL = URL(fileURLWithPath: "/opt/homebrew/bin/zstd")) {
+    /// macOS has no zstd of its own. Homebrew's place depends on the kind of Mac.
+    public static func zstd(in places: [URL] = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/opt/local/bin/zstd"].map(URL.init(fileURLWithPath:))) -> URL? {
+        places.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    public init(home: URL, zstd: URL? = CodexReader.zstd()) {
         root = home.appendingPathComponent(".codex")
         self.zstd = zstd
     }
@@ -39,7 +44,7 @@ public final class CodexReader: SessionReader {
             while let parent = parents[top], steps < 20 { top = parent; steps += 1 }
             guard let owner = threads[top], !owner.scripted else { continue }
             if top == thread.id {
-                readSession(thread, since: since, cursors: cursors, into: &batch)
+                readSession(thread, since: since, cursors: cursors, now: now, into: &batch)
             } else {
                 readHelper(thread, of: SessionKey(tool: .codex, id: top), since: since, cursors: cursors, now: now, into: &batch)
             }
@@ -108,7 +113,7 @@ public final class CodexReader: SessionReader {
     }
 
     private func unpack(_ file: URL) -> Data? {
-        guard FileManager.default.isExecutableFile(atPath: zstd.path) else { return nil }
+        guard let zstd else { return nil }
         let process = Process(), output = Pipe()
         process.executableURL = zstd
         process.arguments = ["-dcq", "--", file.path]
@@ -120,14 +125,20 @@ public final class CodexReader: SessionReader {
         return process.terminationStatus == 0 ? data : nil
     }
 
-    private func readSession(_ thread: Thread, since: Date, cursors: [String: Int64], into batch: inout Batch) {
+    private func readSession(_ thread: Thread, since: Date, cursors: [String: Int64], now: Date, into batch: inout Batch) {
         let key = SessionKey(tool: .codex, id: thread.id)
         let fresh = cursors[thread.log.path] == nil && cursors[thread.log.path + ".zst"] == nil
         batch.sessions.append(SessionInfo(key: key, title: thread.title, folder: thread.folder, inTerminal: thread.inTerminal))
-        if fresh { waiting[thread.id] = nil }
+        if fresh { waiting[thread.id] = nil; busy[thread.id] = nil }
         if let rows = rows(thread.log, since: since, cursors: cursors, into: &batch) {
             for row in rows {
                 var question: String?
+                if let progress = Self.progress(row["payload"] as? [String: Any]) { batch.progress[key] = progress }
+                switch (row["payload"] as? [String: Any])?["type"] as? String {
+                case "task_started": busy[thread.id] = true
+                case "task_complete", "turn_aborted": busy[thread.id] = false
+                default: break
+                }
                 guard let at = time(row), let payload = row["payload"] as? [String: Any],
                       let found = event(row["type"] as? String, payload, thread: thread.id, question: &question) else { continue }
                 if let question { batch.questions[key, default: []].append(Asked(at: at, text: question)) }
@@ -136,10 +147,22 @@ public final class CodexReader: SessionReader {
         } else {
             batch.events.append(SessionEvent(key: key, at: thread.updated, kind: .turnEnded(asks: nil), source: "updated"))
         }
+        // One command can take an hour. The log still grows meanwhile, so silence here means that it is over.
+        if busy[thread.id] == true, !silent(thread, now) { batch.alive[key] = true }
         if let archived = thread.archived, fresh || closed[thread.id] != archived {
             closed[thread.id] = archived
             batch.events.append(SessionEvent(key: key, at: archived, kind: .closed, source: "archived"))
         }
+    }
+
+    private func silent(_ thread: Thread, _ now: Date) -> Bool {
+        now.timeIntervalSince(max(thread.updated, modified(thread.log) ?? .distantPast)) > 30 * 60
+    }
+
+    private static func progress(_ payload: [String: Any]?) -> TaskCount? {
+        guard payload?["type"] as? String == "function_call", payload?["name"] as? String == "update_plan", let text = payload?["arguments"] as? String,
+              let arguments = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let plan = arguments["plan"] as? [[String: Any]] else { return nil }
+        return TaskCount(done: plan.filter { $0["status"] as? String == "completed" }.count, total: plan.count)
     }
 
     private func event(_ type: String?, _ payload: [String: Any], thread: String, question: inout String?) -> (kind: EventKind, source: String)? {
@@ -195,7 +218,7 @@ public final class CodexReader: SessionReader {
             default: break
             }
         }
-        if ended == nil, busy[thread.id] == true, now.timeIntervalSince(max(thread.updated, modified(thread.log) ?? .distantPast)) > 30 * 60 {
+        if ended == nil, busy[thread.id] == true, silent(thread, now) {
             busy[thread.id] = false
             ended = thread.updated
         }

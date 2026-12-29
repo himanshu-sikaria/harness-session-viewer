@@ -78,6 +78,15 @@ final class AntigravityReaderTests: XCTestCase {
         XCTAssertEqual(kinds(try read(batch.cursors)), [.turnEnded(asks: .endedWithQuestion)])
     }
 
+    func testABusyConversationIsAliveUntilItsFileHasBeenStillForHours() throws {
+        try conversation(busy: true); try add(0, 14, 0); try add(1, 132, 1, tool: "run_command")
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("conversations").path) {
+            try FileManager.default.setAttributes([.modificationDate: t(1)], ofItemAtPath: root.appendingPathComponent("conversations/\(name)").path)
+        }
+        XCTAssertEqual(try read(now: 50).alive, [key: true]); XCTAssertEqual(try read(now: 50 * 3).alive, [:], "the app may have crashed")
+        try conversation(busy: false); XCTAssertEqual(try read(now: 50).alive, [:])
+    }
+
     func testEarlierTurnsEndWhereYouReplied() throws {
         try conversation(busy: true)
         try add(0, 14, 0); try add(1, 15, 1, text: [1: "Ship it?"]); try add(2, 14, 9); try add(3, 132, 10, tool: "edit_file"); try add(4, 14, 11)

@@ -23,6 +23,7 @@ class El {
   get offsetWidth() { return this.clientWidth }
   get offsetHeight() { return this.clientHeight }
   all(tag) { return this.children.flatMap((c) => [...(c.tagName === tag.toUpperCase() ? [c] : []), ...c.all(tag)]) }
+  querySelectorAll(q) { return this.children.flatMap((c) => [...('.' + c.className === q ? [c] : []), ...c.querySelectorAll(q)]) }
   getContext() {
     const ops = this.ops
     return this.ctx ??= new Proxy({ canvas: this }, {
@@ -33,14 +34,14 @@ class El {
 const hash = (d) => { let h = 7; for (let i = 0; i < d.length; i++) h = (h * 31 + d[i]) | 0; return h }
 
 /// Sets up the globals and returns the controls.
-export function page({ still = false, now = fixture().now } = {}) {
+export function page({ still = false, dark = false, now = fixture().now } = {}) {
   const wanted = [], sent = []; let id = 0, clock = now
   const later = (f, ms) => { wanted.push({ id: ++id, f, at: clock + ms }); return id }
   const cancel = (n) => { const i = wanted.findIndex((w) => w.id === n); if (i >= 0) wanted.splice(i, 1) }
   globalThis.window = globalThis
   globalThis.document = { createElement: (t) => new El(t), documentElement: new El('html'), activeElement: null }
   globalThis.devicePixelRatio = 1; globalThis.innerWidth = 1440; globalThis.innerHeight = 900
-  globalThis.matchMedia = () => ({ matches: still, addEventListener() {} })
+  globalThis.matchMedia = (q) => (globalThis.matchMedia.asked++, { matches: q.includes('dark') ? dark : still, addEventListener() {}, removeEventListener() {} }); globalThis.matchMedia.asked = 0
   globalThis.requestAnimationFrame = (f) => later(f, 1); globalThis.cancelAnimationFrame = cancel
   globalThis.setTimeout = (f, ms = 0) => later(f, ms); globalThis.clearTimeout = cancel
   globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {}

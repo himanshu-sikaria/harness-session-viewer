@@ -11,9 +11,31 @@ public struct SessionInfo: Codable, Equatable, Sendable {
 }
 
 /// Four days of events. Holds times, step kinds, session names and folders, never what anyone wrote.
+/// The file is read once, at the start. After that everything is answered from memory, and only what is new is written.
 /// Not thread-safe: the collector uses it from one queue.
 public final class Store {
-    private let db: SQLite
+    private var db: SQLite
+    private var infos: [SessionKey: SessionInfo] = [:]
+    private var past: [SessionKey: Past] = [:]
+    private var refused: [SessionKey: [Date]] = [:]
+    private var shut: [SessionKey: Date] = [:]
+
+    /// One session's events, oldest first, and the same by source.
+    private struct Past {
+        var events: [SessionEvent] = [], known: [String: SessionEvent] = [:]
+        mutating func add(_ new: [SessionEvent]) {
+            var sorted = true
+            for event in new {
+                if known.updateValue(event, forKey: event.source) != nil, let i = events.firstIndex(where: { $0.source == event.source }) {
+                    events[i] = event; sorted = false
+                } else {
+                    if let last = events.last, last.at > event.at { sorted = false }
+                    events.append(event)
+                }
+            }
+            if !sorted { events.sort { $0.at < $1.at } }
+        }
+    }
 
     public init(url: URL) throws {
         let files = FileManager.default
@@ -21,10 +43,12 @@ public final class Store {
                                   attributes: [.posixPermissions: 0o700])
         do {
             db = try Self.open(url)
+            try load()
         } catch let error as SQLiteError where error.code == 26 || error.code == 11 {   // not a database, or damaged
             // Everything here can be read again from the tools' own files.
             try files.removeItem(at: url)
             db = try Self.open(url)
+            try load()
         }
     }
 
@@ -37,79 +61,95 @@ public final class Store {
         try db.run("CREATE TABLE IF NOT EXISTS sessions (tool TEXT, id TEXT, title TEXT, folder TEXT, terminal INTEGER, PRIMARY KEY (tool, id))")
         try db.run("CREATE TABLE IF NOT EXISTS events (tool TEXT, id TEXT, source TEXT, at REAL, kind BLOB, UNIQUE (tool, id, source))")
         try db.run("CREATE INDEX IF NOT EXISTS events_at ON events (at)")
-        try db.run("CREATE TABLE IF NOT EXISTS cursors (source TEXT PRIMARY KEY, value INTEGER)")
+        try db.run("DROP TABLE IF EXISTS cursors")   // an earlier version filled it, and nothing read it
         try db.run("CREATE TABLE IF NOT EXISTS not_now (tool TEXT, id TEXT, at REAL)")
         try db.run("CREATE TABLE IF NOT EXISTS closed (tool TEXT, id TEXT, at REAL, PRIMARY KEY (tool, id))")
         return db
     }
 
-    public func save(sessions: [SessionInfo], events: [SessionEvent], cursors: [String: Int64]) throws {
+    private func load() throws {
+        infos = [:]; past = [:]; refused = [:]; shut = [:]
+        for row in try db.run("SELECT tool, id, title, folder, terminal FROM sessions") {
+            if let key = key(row) { infos[key] = SessionInfo(key: key, title: row[2].text ?? "", folder: row[3].text ?? "", inTerminal: row[4].int == 1) }
+        }
+        let decoder = JSONDecoder()
+        var found: [SessionKey: [SessionEvent]] = [:]
+        for row in try db.run("SELECT tool, id, source, at, kind FROM events ORDER BY at, rowid") {
+            guard let key = key(row), let source = row[2].text, let at = row[3].real, let data = row[4].blob,
+                  let kind = try? decoder.decode(EventKind.self, from: data) else { continue }
+            found[key, default: []].append(SessionEvent(key: key, at: Date(timeIntervalSinceReferenceDate: at), kind: kind, source: source))
+        }
+        for (key, events) in found { past[key, default: Past()].add(events) }
+        for row in try db.run("SELECT tool, id, at FROM not_now ORDER BY at") {
+            if let key = key(row), let at = row[2].real { refused[key, default: []].append(Date(timeIntervalSinceReferenceDate: at)) }
+        }
+        for row in try db.run("SELECT tool, id, at FROM closed") {
+            if let key = key(row), let at = row[2].real { shut[key] = Date(timeIntervalSinceReferenceDate: at) }
+        }
+    }
+
+    /// Readers say the same things again and again. What is already here costs nothing.
+    public func save(sessions: [SessionInfo], events: [SessionEvent]) throws {
+        let named = sessions.filter { infos[$0.key] != $0 }
+        var fresh: [SessionKey: [String: SessionEvent]] = [:], new: [SessionEvent] = []
+        for event in events where (fresh[event.key]?[event.source] ?? past[event.key]?.known[event.source]) != event {
+            fresh[event.key, default: [:]][event.source] = event
+            new.append(event)
+        }
+        guard !named.isEmpty || !new.isEmpty else { return }
         let encoder = JSONEncoder()
         try db.transaction {
-            for s in sessions {
+            for s in named {
                 try db.run("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?)",
                            [.text(s.key.tool.rawValue), .text(s.key.id), .text(s.title), .text(s.folder), .int(s.inTerminal ? 1 : 0)])
             }
-            for e in events {
+            for e in new {
                 try db.run("""
                     INSERT INTO events VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT (tool, id, source) DO UPDATE SET at = excluded.at, kind = excluded.kind
                     """, [.text(e.key.tool.rawValue), .text(e.key.id), .text(e.source),
                           .real(e.at.timeIntervalSinceReferenceDate), .blob(try encoder.encode(e.kind))])
             }
-            for (source, value) in cursors {
-                try db.run("INSERT OR REPLACE INTO cursors VALUES (?, ?)", [.text(source), .int(value)])
-            }
         }
+        // Only now, so that a write that failed is tried again.
+        for s in named { infos[s.key] = s }
+        for (key, events) in Dictionary(grouping: new, by: \.key) { past[key, default: Past()].add(events) }
     }
 
     public func events(since: Date) throws -> [SessionKey: [SessionEvent]] {
-        let decoder = JSONDecoder()
-        var result: [SessionKey: [SessionEvent]] = [:]
-        for row in try db.run("SELECT tool, id, source, at, kind FROM events WHERE at >= ? ORDER BY at, rowid",
-                              [.real(since.timeIntervalSinceReferenceDate)]) {
-            guard let key = key(row), let source = row[2].text, let at = row[3].real, let data = row[4].blob,
-                  let kind = try? decoder.decode(EventKind.self, from: data) else { continue }
-            result[key, default: []].append(SessionEvent(key: key, at: Date(timeIntervalSinceReferenceDate: at), kind: kind, source: source))
+        past.compactMapValues { past in
+            guard let first = past.events.first else { return nil }
+            if first.at >= since { return past.events }
+            let recent = Array(past.events.drop { $0.at < since })
+            return recent.isEmpty ? nil : recent
         }
-        return result
     }
 
     public func sessions() throws -> [SessionInfo] {
-        try db.run("SELECT tool, id, title, folder, terminal FROM sessions ORDER BY tool, id").compactMap { row in
-            key(row).map { SessionInfo(key: $0, title: row[2].text ?? "", folder: row[3].text ?? "", inTerminal: row[4].int == 1) }
-        }
-    }
-
-    public func cursor(_ source: String) throws -> Int64? {
-        try db.run("SELECT value FROM cursors WHERE source = ?", [.text(source)]).first?[0].int
+        infos.values.sorted { ($0.key.tool.rawValue, $0.key.id) < ($1.key.tool.rawValue, $1.key.id) }
     }
 
     public func setNotNow(_ key: SessionKey, at: Date) throws {
         try db.run("INSERT INTO not_now VALUES (?, ?, ?)",
                    [.text(key.tool.rawValue), .text(key.id), .real(at.timeIntervalSinceReferenceDate)])
+        refused[key, default: []].append(at)
     }
 
-    public func notNow(_ key: SessionKey) throws -> [Date] {
-        try db.run("SELECT at FROM not_now WHERE tool = ? AND id = ? ORDER BY at", [.text(key.tool.rawValue), .text(key.id)])
-            .compactMap { $0[0].real.map(Date.init(timeIntervalSinceReferenceDate:)) }
-    }
+    public func notNow(_ key: SessionKey) throws -> [Date] { refused[key] ?? [] }
 
     public func setClosed(_ key: SessionKey, at: Date) throws {
         try db.run("INSERT OR REPLACE INTO closed VALUES (?, ?, ?)",
                    [.text(key.tool.rawValue), .text(key.id), .real(at.timeIntervalSinceReferenceDate)])
+        shut[key] = at
     }
 
     /// The sessions you closed, and when.
-    public func closed() throws -> [SessionKey: Date] {
-        var result: [SessionKey: Date] = [:]
-        for row in try db.run("SELECT tool, id, at FROM closed") {
-            if let key = key(row), let at = row[2].real { result[key] = Date(timeIntervalSinceReferenceDate: at) }
-        }
-        return result
-    }
+    public func closed() throws -> [SessionKey: Date] { shut }
 
-    public func reopenAll() throws { try db.run("DELETE FROM closed") }
+    public func reopenAll() throws {
+        try db.run("DELETE FROM closed")
+        shut = [:]
+    }
 
     public func prune(before: Date) throws {
         let limit = SQLValue.real(before.timeIntervalSinceReferenceDate)
@@ -119,6 +159,7 @@ public final class Store {
             try db.run("DELETE FROM closed WHERE at < ?", [limit])
             try db.run("DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = sessions.tool AND e.id = sessions.id)")
         }
+        try load()
     }
 
     private func key(_ row: [SQLValue]) -> SessionKey? {

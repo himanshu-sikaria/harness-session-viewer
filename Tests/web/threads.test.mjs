@@ -37,16 +37,30 @@ const twoFrames = (still) => {
 }
 test('with Reduce Motion nothing moves between frames', () => {
   const still = twoFrames(true), moving = twoFrames(false); assert.equal(still.length, 4)
-  assert.ok(still.every((d) => d < .01), 'still: ' + still); assert.deepEqual(moving.map((d) => d > .1), [true, true, true, false], 'without it, all but the finished one move: ' + moving)
+  assert.ok(still.every((d) => d < .01), 'still: ' + still); assert.deepEqual(moving.map((d) => d > .1), [false, true, true, false], 'without it, the working ones move: ' + moving)
 })
 test('a shirt button only where you started the turn', () => {
   const draw = (byUser) => { const p = page({ still: true }), root = p.el(), v = mountThreads(root), s = fixture(), r = structuredClone(s.sessions[2])
     r.spans.forEach((x) => { x.byUser = byUser }); r.steps = []; v.update({ ...s, sessions: [r] }); v.setVisible(true); p.run(5); return root.all('canvas')[1].ops.filter((o) => o[0] === 'arc').length }
   assert.equal(draw(false), 0); assert.ok(draw(true) >= 3)
 })
+test('a red thread sways for a minute, then holds still', () => {
+  const p = page(), root = p.el(), v = mountThreads(root), s = fixture(), one = { ...s.sessions[0], since: s.now, spans: [{ state: 'needsYou', start: s.now, end: null, byUser: false }], steps: [], helpers: [] }
+  v.update({ ...s, sessions: [one] }); v.setVisible(true); const c = root.all('canvas').at(-1), drawn = (ms) => { const n = () => c.ops.filter((o) => o[0] === 'clearRect').length, before = n(); p.run(ms); return n() - before }
+  assert.ok(drawn(5000) > 40); drawn(60000); assert.ok(drawn(5000) <= 6)
+})
+test('looking at the whole day, a finished thread is redrawn only when it would look different', () => {
+  const p = page(), root = p.el(), v = mountThreads(root), s = fixture(); v.update({ ...s, sessions: s.sessions.slice(3) }); v.setFar(true); v.setVisible(true); p.run(3000)
+  const c = root.all('canvas').at(-1), n = () => c.ops.filter((o) => o[0] === 'clearRect').length, before = n(); p.run(60000); assert.ok(n() - before <= 4, String(n() - before)); assert.ok(n() - before >= 2, 'the minutes still count on')
+})
 test('a working thread draws ten times a second', () => {
   const p = page(), root = p.el(), v = mountThreads(root), s = fixture()
   v.update({ ...s, sessions: [{ ...s.sessions[1], state: 'working' }] }); v.setVisible(true); p.run(1000)
   const c = root.all('canvas').at(-1), count = () => c.ops.filter((o) => o[0] === 'clearRect').length, before = count(); p.run(5000)
   const drawn = count() - before; assert.ok(drawn >= 40 && drawn <= 56, String(drawn))
+})
+test('a dark window gets a light needle and no dark words on dark cloth', () => {
+  const colors = (dark) => { const p = page({ dark }), root = p.el(), v = mountThreads(root); v.update(fixture()); v.setVisible(true); p.run(50)
+    return new Set(root.all('canvas').flatMap((c) => c.ops.filter((o) => o[0] === 'set' && o[1] === 'fillStyle').map((o) => o[2]))) }
+  assert.ok(colors(true).has('#F1EBDF')); assert.ok(!colors(true).has('#5E564C')); assert.ok(!colors(true).has('#B23A1B')); assert.ok(colors(false).has('#5E564C')); assert.ok(!colors(false).has('#F1EBDF'))
 })

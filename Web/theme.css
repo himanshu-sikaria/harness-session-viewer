@@ -1,10 +1,12 @@
-:root { --cloth: #EFE9DC; --ink: #211C17; --soft: #5E564C; --ember: #B23A1B; --flame: #E4572E; --light: #FBF8F1; color-scheme: light }
+:root { --cloth: #EFE9DC; --ink: #211C17; --soft: #5E564C; --ember: #B23A1B; --flame: #E4572E; --light: #FBF8F1; --paper: #FFF; --edge: var(--ink); --press: #B23A1B; --veil: rgba(33, 28, 23, .08); --veil-more: rgba(33, 28, 23, .17); --face: #DDD3C0; --focus: #3B5BA5; color-scheme: light }
+/* the same cloth at night, for a Mac in dark mode */
+@media (prefers-color-scheme: dark) { :root { --cloth: #211E24; --ink: #F1EBDF; --soft: #B9AFA1; --ember: #FF9270; --light: #2E2A32; --paper: #2A262E; --edge: #5A5260; --press: #C8431F; --veil: rgba(241, 235, 223, .1); --veil-more: rgba(241, 235, 223, .2); --face: #756B7F; --focus: #9DB4EE; color-scheme: dark } }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body { margin: 0; color: var(--ink); font: 15px/1.4 -apple-system, system-ui, sans-serif }
 h1, h2, p { margin: 0 }
 button { font: inherit; color: inherit; cursor: pointer }
-button:focus-visible { outline: 3px solid #3B5BA5; outline-offset: 2px }
+button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
 
 /* main window */
 body.main { min-height: 100vh; padding: 44px 28px 28px; background: var(--cloth); display: flex; flex-direction: column; gap: 14px }
@@ -13,11 +15,11 @@ header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content:
 h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em }
 #waited { margin-top: 4px; font-size: 17px; color: var(--soft) }
 #problems { margin-top: 4px; font-weight: 600; color: var(--ember) }
-#empty { max-width: 46ch; margin: 12vh auto; font-size: 20px; text-align: center; color: var(--soft) }
+#empty { max-width: 46ch; margin: 12vh auto 20px; font-size: 20px; text-align: center; color: var(--soft) }
 .switches { display: flex; flex-wrap: wrap; gap: 12px }
 .switch { display: flex; border: 2px solid var(--ink); border-radius: 3px; overflow: hidden }
 .switch button { min-height: 40px; padding: 0 16px; border: 0; background: var(--light); font-weight: 600 }
-.switch button[aria-pressed=true] { background: var(--ink); color: var(--light) }
+.switch button[aria-pressed=true] { background: var(--ink); color: var(--cloth) }
 .switch button:focus-visible { outline-offset: -5px }
 
 .lane { display: flex; align-items: flex-start; gap: 20px }
@@ -28,10 +30,11 @@ h1 { font-size: 34px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em
 .lane .tag { flex: 0 0 300px; min-width: 0; padding-top: 6px }
 .tag { display: flex; flex-direction: column; align-items: flex-start; gap: 3px }
 .tool { align-self: stretch; min-height: 26px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft) }
-.close { min-height: 26px; margin-left: auto; padding: 0 9px; border: 0; border-radius: 3px; background: rgba(33, 28, 23, .08); color: var(--ink); font-weight: 600 }
-.close:hover { background: rgba(33, 28, 23, .17) }
+.close { min-height: 26px; margin-left: auto; padding: 0 9px; border: 0; border-radius: 3px; background: var(--veil); color: var(--ink); font-weight: 600 }
+.close:hover { background: var(--veil-more) }
 .dot { width: 11px; height: 11px; border-radius: 50% }
 .rooms .dot, .card .dot { border-radius: 0 }
+.dot.cloud { width: 20px; height: 12px; border-radius: 0; clip-path: polygon(30% 0, 60% 0, 60% 20%, 80% 20%, 80% 40%, 100% 40%, 100% 80%, 90% 80%, 90% 100%, 10% 100%, 10% 80%, 0 80%, 0 40%, 10% 40%, 10% 20%, 30% 20%) }
 h2 { max-width: 100%; font-size: 20px; font-weight: 800; line-height: 1.2 }
 .title { padding: 0; border: 0; background: none; font: inherit; text-align: left; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
 .title:hover { text-decoration: underline; text-underline-offset: 3px }
@@ -40,24 +43,81 @@ h2 { max-width: 100%; font-size: 20px; font-weight: 800; line-height: 1.2 }
 .ask { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px }
 .answer, .later { min-height: 40px; padding: 0 12px; border-radius: 3px; font-weight: 600; white-space: nowrap }
-.answer { border: 0; background: var(--ember); color: #FFF }
+.answer { border: 0; background: var(--press); color: #FFF }
 .later { border: 2px solid var(--ink); background: transparent }
 footer { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: auto; padding-top: 14px; border-top: 2px solid var(--ink); font-size: 14px }
 footer span { display: flex; align-items: center; gap: 8px }
 
-.rooms { display: grid; grid-template-columns: minmax(0, 600px); justify-content: center; gap: 30px 40px }
-@media (min-width: 960px) { .rooms { grid-template-columns: repeat(2, minmax(0, 600px)) } }
+/* 252 pixels wide at one and a half or two times, so every pixel of the art keeps its size */
+.rooms { display: grid; grid-template-columns: repeat(auto-fill, 378px); justify-content: center; gap: 26px 30px }
+.rooms.few { grid-template-columns: repeat(auto-fit, min(504px, 100%)) }
 .room canvas { display: block; width: 100%; height: auto; aspect-ratio: 252 / 186; image-rendering: pixelated }
 .room .tag { padding-top: 6px }
 @media (max-width: 760px) { .lane { flex-direction: column-reverse; align-items: stretch; gap: 4px } .lane .cloth { flex: none } .lane .tag { flex: none } .axis .tag { display: none } }
+
+/* the list, in the window and in the menu bar's panel */
+.list { margin: 8px -10px 0 -8px; display: flex; flex-direction: column; gap: 22px }
+.group .head { padding: 0 2px 0 8px; display: flex; align-items: baseline; justify-content: space-between; min-height: 26px }
+.group h2 { font-size: 15px; font-weight: 700; color: var(--soft) }
+.needsYou h2 { color: var(--ember) }
+.line { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 0 14px; align-items: start; padding: 9px 10px 9px 8px; border-radius: 6px }
+.line + .line { margin-top: 2px }
+.needsYou .line + .line { margin-top: 6px }
+.line:hover { background: var(--veil) }
+.needsYou .line { background: var(--light) }
+.face { width: 44px; height: 40px; border-radius: 4px; background: var(--face); image-rendering: pixelated }
+.line h3 { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.3 }
+.line .title { display: block; max-width: 100%; white-space: nowrap; text-overflow: ellipsis }
+.line .title:hover { text-decoration: none }
+.line .title::after { content: ''; position: absolute; inset: 0; border-radius: 6px }
+.line .title:focus-visible { outline: none }
+.line .title:focus-visible::after { outline: 3px solid var(--focus); outline-offset: -2px }
+.line .status { font-size: 14px; font-variant-numeric: tabular-nums }
+.needsYou .status { font-weight: 600; color: var(--ember) }
+.line .ask { margin-top: 3px; -webkit-line-clamp: 2 }
+.line .actions { position: relative; z-index: 1; width: max-content; margin-top: 8px }
+.line .answer, .line .later { min-height: 32px }
+.side { max-width: 190px; text-align: right; font-size: 13px; color: var(--soft); transition: opacity .12s }
+.side .tool { min-height: 21px; justify-content: flex-end; gap: 7px }
+.side .dot { border-radius: 2px }
+.side .folder { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.line .close { position: absolute; top: 12px; right: 10px; z-index: 1; min-height: 32px; opacity: 0; transition: opacity .12s }
+.line:hover .close:not([hidden]), .line:focus-within .close:not([hidden]) { opacity: 1 }
+.line:has(.close:not([hidden])):is(:hover, :focus-within) .side { opacity: 0 }
+.stitches { display: flex; gap: 3px; margin: 5px 0 3px }
+.stitches span { width: 13px; height: 3px; border-radius: 2px; background: var(--veil-more) }
+.stitches .done { background: currentColor }
+.quiet, .back { min-height: 26px; padding: 0 8px; border: 0; border-radius: 4px; background: none; font-size: 13px; font-weight: 600; color: var(--soft) }
+.quiet:hover, .back:hover { background: var(--veil); color: var(--ink) }
+.more { margin: 4px 0 0 58px }
+.back { align-self: center }
+
+/* the menu bar's panel, on the system's own background */
+body.panel { background: transparent; user-select: none; -webkit-user-select: none; cursor: default }
+#sheet { padding: 14px 12px 12px }
+.panel header { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 4px; padding: 0 2px 10px 8px }
+.panel h1 { margin-right: auto; font-size: 17px; letter-spacing: 0 }
+.panel header button { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--soft) }
+.panel header button:hover { background: var(--veil); color: var(--ink) }
+.panel #problems { margin: 0 8px 10px }
+.panel #empty { margin: 26px auto 30px; font-size: 15px }
+.panel .list { margin: 0; gap: 10px }
+.panel .group h2 { font-size: 13px }
+.panel .line { padding-block: 7px; gap: 0 11px }
+.panel .line h3 { font-size: 14px }
+.panel .line .status, .panel .line .ask { font-size: 13px }
+.panel .line .ask { -webkit-line-clamp: 3 }
+.panel .side { max-width: 112px; font-size: 12px }
+.panel .needsYou .line { background: var(--veil) }
 
 /* the strip */
 body.strip { background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default }
 .ledge { position: fixed; inset: 0 }
 .ledge canvas { position: absolute; left: 0; bottom: 0; display: block; height: 350px; image-rendering: pixelated }
 .body { position: absolute; bottom: 12px; width: 78px; height: 124px; padding: 0; border: 0; background: transparent; transform: translateX(-50%); touch-action: none }
-.card { position: absolute; bottom: 140px; width: max-content; max-width: 330px; padding: 12px 14px; background: #FFF; border: 2px solid var(--ink) }
+.card { position: absolute; bottom: 140px; width: max-content; max-width: 330px; padding: 12px 14px; background: var(--paper); border: 2px solid var(--edge) }
 .card:has(.waits) { border-color: var(--flame) }
 .card h2 { font-size: 16px }
 .card .ask { -webkit-line-clamp: 2 }
 .card .answer, .card .later { min-height: 34px }
+@media (prefers-reduced-motion: reduce) { .side, .line .close { transition: none } }

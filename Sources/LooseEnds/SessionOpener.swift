@@ -1,7 +1,13 @@
 import AppKit
 import LooseEndsCore
 
-enum Opening: Equatable { case link(URL), app(bundleID: String), terminal(pid: Int32?) }
+let claudeApp = "com.anthropic.claudefordesktop"
+
+enum Opening: Equatable {
+    /// `otherwise` is for a Mac without the app that the link belongs to.
+    case link(URL, otherwise: URL? = nil)
+    case app(bundleID: String), terminal(pid: Int32?)
+}
 
 /// What Claude's own files say about where a session lives. Read when you click, never written.
 struct ClaudeSessions {
@@ -44,7 +50,10 @@ func opening(for info: SessionInfo, claude: ClaudeSessions) -> Opening {
         if let desktop = live?.desktopID ?? claude.recorded(id), desktop.hasPrefix("local_"), safe(desktop) {
             return .link(URL(string: "claude://code/continue?session=\(desktop)")!)
         }
-        return .app(bundleID: "com.anthropic.claudefordesktop")
+        return .app(bundleID: claudeApp)
+    case .cloud:
+        guard id.hasPrefix("session_"), safe(id) else { return .app(bundleID: claudeApp) }
+        return .link(URL(string: "claude://code/\(id)")!, otherwise: URL(string: "https://claude.ai/code/\(id)")!)
     case .codex:
         if info.inTerminal { return .terminal(pid: nil) }
         return safe(id) ? .link(URL(string: "codex://threads/\(id)")!) : .app(bundleID: "com.openai.codex")
@@ -60,7 +69,9 @@ func opening(for info: SessionInfo, claude: ClaudeSessions) -> Opening {
         workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
     switch opening {
-    case .link(let url): if !workspace.open(url) { NSSound.beep() }
+    case .link(let url, let otherwise):
+        let known = otherwise == nil || workspace.urlForApplication(toOpen: url) != nil
+        if !workspace.open(known ? url : otherwise!) { NSSound.beep() }
     case .app(let bundleID): forward(workspace.urlForApplication(withBundleIdentifier: bundleID))
     case .terminal(let pid):
         // The terminal is whichever app the session's process was started from.

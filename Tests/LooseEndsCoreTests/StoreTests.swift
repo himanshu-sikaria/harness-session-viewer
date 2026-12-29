@@ -19,12 +19,10 @@ final class StoreTests: XCTestCase {
         let store = try Store(url: file)
         let events = [event("a", hoursAgo: 2, .turnStarted(byUser: true)), event("b", hoursAgo: 1, .askOpened(.plan, id: "q")),
                       event("c", .turnEnded(asks: .box))]
-        try store.save(sessions: [info], events: events.reversed(), cursors: ["f": 42])
+        try store.save(sessions: [info], events: events.reversed())
         XCTAssertEqual(try store.events(since: now.addingTimeInterval(-86400))[key], events)
         XCTAssertEqual(try store.events(since: now.addingTimeInterval(-5400))[key]?.count, 2)
         XCTAssertEqual(try store.sessions(), [info])
-        XCTAssertEqual(try store.cursor("f"), 42)
-        XCTAssertNil(try store.cursor("other"))
         try store.setNotNow(key, at: now)
         XCTAssertEqual(try store.notNow(key), [now])
         try store.setClosed(key, at: now.addingTimeInterval(-60)); try store.setClosed(key, at: now)
@@ -35,8 +33,8 @@ final class StoreTests: XCTestCase {
 
     func testSavingTwiceKeepsOne() throws {
         let store = try Store(url: file)
-        try store.save(sessions: [info], events: [event("a", hoursAgo: 1)], cursors: [:])
-        try store.save(sessions: [info], events: [event("a")], cursors: [:])
+        try store.save(sessions: [info], events: [event("a", hoursAgo: 1)])
+        try store.save(sessions: [info], events: [event("a")])
         // The later reading wins: a helper's end can move.
         XCTAssertEqual(try store.events(since: .distantPast)[key], [event("a")])
         XCTAssertEqual(try store.sessions().count, 1)
@@ -46,7 +44,7 @@ final class StoreTests: XCTestCase {
         let store = try Store(url: file)
         let old = SessionInfo(key: SessionKey(tool: .claude, id: "old"), title: "", folder: "", inTerminal: false)
         try store.save(sessions: [info, old], events: [event("a", hoursAgo: 49), event("b", hoursAgo: 47),
-            SessionEvent(key: old.key, at: now.addingTimeInterval(-49 * 3600), kind: .closed, source: "x")], cursors: [:])
+            SessionEvent(key: old.key, at: now.addingTimeInterval(-49 * 3600), kind: .closed, source: "x")])
         try store.setNotNow(key, at: now.addingTimeInterval(-49 * 3600))
         try store.setClosed(key, at: now.addingTimeInterval(-49 * 3600))
         try store.prune(before: now.addingTimeInterval(-48 * 3600))
@@ -56,10 +54,29 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try store.closed(), [:])
     }
 
-    func testCursorSurvivesReopen() throws {
-        try Store(url: file).save(sessions: [], events: [], cursors: ["f": 1])
-        try Store(url: file).save(sessions: [], events: [], cursors: ["f": 7])
-        XCTAssertEqual(try Store(url: file).cursor("f"), 7)
+    func testANewStoreOnTheSameFileKnowsTheSame() throws {
+        let store = try Store(url: file)
+        // Saved out of order, with one moved later and one said twice in the same batch.
+        try store.save(sessions: [info], events: [event("c"), event("a", hoursAgo: 3), event("b", hoursAgo: 2)])
+        try store.save(sessions: [info], events: [event("d", hoursAgo: 2), event("a", hoursAgo: 1), event("e", hoursAgo: 5), event("e", hoursAgo: 4)])
+        try store.setNotNow(key, at: now); try store.setClosed(key, at: now)
+        let again = try Store(url: file)
+        XCTAssertEqual(try store.events(since: .distantPast)[key]?.map(\.source), ["e", "b", "d", "a", "c"])
+        XCTAssertEqual(try again.events(since: .distantPast), try store.events(since: .distantPast))
+        XCTAssertEqual(try again.sessions(), try store.sessions())
+        XCTAssertEqual(try again.notNow(key), [now]); XCTAssertEqual(try again.closed(), [key: now])
+    }
+
+    func testSavingWhatItAlreadyHoldsWritesNothing() throws {
+        let store = try Store(url: file)
+        try store.save(sessions: [info], events: [event("a", hoursAgo: 1), event("b")])
+        let other = try SQLite(file, readOnly: true)
+        func version() throws -> Int64? { try other.run("PRAGMA data_version").first?[0].int }
+        let before = try version()
+        try store.save(sessions: [info], events: [event("b"), event("a", hoursAgo: 1)]); try store.save(sessions: [], events: [])
+        XCTAssertEqual(try version(), before)
+        try store.save(sessions: [], events: [event("c")])
+        XCTAssertNotEqual(try version(), before)
     }
 
     func testOnlyOwnerCanRead() throws {
@@ -73,7 +90,7 @@ final class StoreTests: XCTestCase {
         try Data(repeating: 0x5A, count: 9000).write(to: file)
         let store = try Store(url: file)
         XCTAssertEqual(try store.sessions(), [])
-        try store.save(sessions: [info], events: [], cursors: [:])
+        try store.save(sessions: [info], events: [])
         XCTAssertEqual(try store.sessions(), [info])
     }
 }

@@ -4,6 +4,8 @@ import WebKit
 /// The only things a page can ask for.
 enum PageMessage: Equatable {
     case ready, open(SessionKey), notNow(SessionKey), close(SessionKey), place(SessionKey, Double), view(String), hits([CGRect])
+    /// From the list and the menu bar's panel.
+    case reopen, window, menu, size(Double)
 
     init?(_ body: Any) {
         guard let body = body as? [String: Any], let type = body["type"] as? String else { return nil }
@@ -13,11 +15,15 @@ enum PageMessage: Equatable {
         }
         switch type {
         case "ready": self = .ready
+        case "reopen": self = .reopen
+        case "window": self = .window
+        case "menu": self = .menu
+        case "size": guard let h = (body["h"] as? NSNumber)?.doubleValue, (1...20_000).contains(h) else { return nil }; self = .size(h)
         case "open": guard let key else { return nil }; self = .open(key)
         case "notNow": guard let key else { return nil }; self = .notNow(key)
         case "close": guard let key else { return nil }; self = .close(key)
         case "place": guard let key, let x = (body["x"] as? NSNumber)?.doubleValue, (0...1).contains(x) else { return nil }; self = .place(key, x)
-        case "view": guard let name = body["name"] as? String, ["threads", "rooms"].contains(name) else { return nil }; self = .view(name)
+        case "view": guard let name = body["name"] as? String, ["list", "threads", "rooms"].contains(name) else { return nil }; self = .view(name)
         case "hits":
             guard let rects = body["rects"] as? [[String: Any]] else { return nil }
             self = .hits(rects.compactMap { r in
@@ -69,6 +75,7 @@ final class PageView: WKWebView {
         address = URL(string: "looseends://app/\(name)")!
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.tabFocusesLinks = true   // Tab reaches every button
         configuration.setURLSchemeHandler(PageFiles(), forURLScheme: "looseends")
         view = PageView(frame: .zero, configuration: configuration)
         super.init()

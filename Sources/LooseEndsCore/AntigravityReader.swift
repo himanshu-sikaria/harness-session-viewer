@@ -34,6 +34,8 @@ public final class AntigravityReader: SessionReader {
             var top = one.id, steps = 0
             while let parent = parents[top], steps < 20 { top = parent; steps += 1 }
 
+            // It says itself that it is busy, but a crash can leave that behind.
+            if !one.idle, now.timeIntervalSince(changed) < 2 * 3600 { batch.alive[SessionKey(tool: .antigravity, id: top)] = true }
             let before = turns[one.id]
             // One that was only just created may be empty still, and shouldn't hide the others.
             let read: (events: [Found], asked: [Asked], cursor: Int64?)

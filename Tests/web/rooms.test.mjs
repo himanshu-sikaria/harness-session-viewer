@@ -27,8 +27,13 @@ test('only the visible view draws, and a dark room draws once', () => {
   const p = page(), root = p.el(), v = mountRooms(root), s = fixture(); v.update(s); assert.equal(p.wanted.length, 0)
   const puts = (c) => c.ops.filter((o) => o[0] === 'putImageData').length
   v.setVisible(true); p.run(3000); const [wait, work, , dark] = root.all('canvas')
-  assert.equal(puts(dark), 1); assert.ok(puts(work) > 10); assert.ok(puts(work) <= 40, 'at most 12 a second'); assert.ok(puts(wait) > 5)
+  assert.equal(puts(dark), 1); assert.ok(puts(work) > 10); assert.ok(puts(work) <= 40, 'at most 12 a second'); assert.equal(puts(wait), 1, 'waiting for longer than a minute')
   v.setVisible(false); assert.equal(p.wanted.length, 0)
+})
+test('a waiting room flashes for a minute, then stays red without moving', () => {
+  const p = page(), root = p.el(), v = mountRooms(root), s = fixture(), puts = (ms) => { const c = root.all('canvas')[0], n = () => c.ops.filter((o) => o[0] === 'putImageData').length, before = n(); p.run(ms); return n() - before }
+  v.update({ ...s, sessions: [{ ...s.sessions[0], since: s.now }] }); v.setVisible(true); assert.ok(puts(5000) > 20); puts(60000); assert.equal(puts(5000), 0)
+  const old = page(), other = old.el(), w = mountRooms(other); w.update(s); w.setVisible(true); old.run(3000); assert.equal(other.all('canvas')[0].ops.filter((o) => o[0] === 'putImageData').length, 1, 'one that has long been waiting is drawn once')
 })
 test('a room draws six times a second once its agent is standing at work', () => {
   const p = page(), root = p.el(), v = mountRooms(root), s = fixture(), one = { ...s.sessions[1], state: 'working', place: 'run' }

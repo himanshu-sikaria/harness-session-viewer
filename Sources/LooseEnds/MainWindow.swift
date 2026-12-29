@@ -14,8 +14,10 @@ import AppKit
         window.title = "Loose Ends"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .aqua)
-        window.backgroundColor = NSColor(red: 0.937, green: 0.914, blue: 0.863, alpha: 1)
+        // The page's --cloth, for the moment before the page is drawn and while the window is resized.
+        window.backgroundColor = NSColor(name: nil) { look in
+            look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(red: 0.129, green: 0.118, blue: 0.141, alpha: 1) : NSColor(red: 0.937, green: 0.914, blue: 0.863, alpha: 1)
+        }
         window.contentMinSize = CGSize(width: 560, height: 420)
         window.isReleasedWhenClosed = false
         window.collectionBehavior = .fullScreenPrimary

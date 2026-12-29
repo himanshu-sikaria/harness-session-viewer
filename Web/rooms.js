@@ -1,4 +1,4 @@
-import { TOOLS, MINUTE, reducedMotion, make, sessionTag, drawer, keyed } from './model.js'
+import { TOOLS, MINUTE, calm, reducedMotion, make, sessionTag, drawer, keyed } from './model.js'
 import { SPOT, ROOM_W, ROOM_H, drawRoom, forgetRoom } from './people.js'
 
 const sky = (hour) => hour >= 5 && hour < 10 ? 'am' : hour < 17 && hour >= 10 ? 'day' : 'pm'
@@ -23,12 +23,13 @@ export function mountRooms(root) {
       card.room = room; el.setAttribute('aria-label', s.title); canvas.setAttribute('aria-label', s.title + '. ' + s.status); tag.update(s) } }
     return card
   })
+  const still = reducedMotion()
   const loop = drawer((now) => {
-    const still = reducedMotion(); let next = 0
+    let next = 0
     for (const c of order) {
       if (!c.stale && !c.moves) continue
       const r = c.el.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) { c.stale = true; continue }
-      c.moves = drawRoom(c.canvas.getContext('2d'), c.room, now / 1000, still); c.stale = false; if (c.moves) next = Math.min(next || c.moves, c.moves)
+      c.moves = drawRoom(c.canvas.getContext('2d'), c.room, now / 1000, still() || c.room.wait && calm(c.room.session, now)); c.stale = false; if (c.moves) next = Math.min(next || c.moves, c.moves)
     }
     return next || null
   })
@@ -36,6 +37,6 @@ export function mountRooms(root) {
   addEventListener('scroll', wake, { passive: true }); addEventListener('resize', wake)
   return { el: view, update(snapshot) {
     const ids = new Set(order.map((c) => c.room.id)); order = cards.update(snapshot.sessions.filter((s) => s.state !== 'closed'))
-    order.forEach((c) => ids.delete(c.room.id)); ids.forEach(forgetRoom); wake()
-  }, setVisible(v) { if (v) order.forEach((c) => { c.stale = true }); loop.set(v) }, destroy() { loop.set(false); removeEventListener('scroll', wake); removeEventListener('resize', wake); view.remove() } }
+    view.className = order.length < 3 ? 'rooms few' : 'rooms'; order.forEach((c) => ids.delete(c.room.id)); ids.forEach(forgetRoom); wake()
+  }, setVisible(v) { if (v) order.forEach((c) => { c.stale = true }); loop.set(v) } }
 }

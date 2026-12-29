@@ -42,11 +42,16 @@ public struct Row: Codable, Sendable {
     public let helpers: [Helper]
     public let helpersNow: Int
     public let inTerminal: Bool
+    /// The name of the folder it works in, when the title doesn't say it already.
+    public let folder: String?
+    /// Only while there is something left to do.
+    public let progress: TaskCount?
 
     public var key: SessionKey { SessionKey(tool: tool, id: id) }
     var light: Row {
         Row(tool: tool, toolName: toolName, id: id, title: title, status: status, state: state, since: since, question: question,
-            look: look, place: place, spans: [], steps: [], helpers: [], helpersNow: helpersNow, inTerminal: inTerminal)
+            look: look, place: place, spans: [], steps: [], helpers: [], helpersNow: helpersNow, inTerminal: inTerminal,
+            folder: folder, progress: progress)
     }
 }
 
@@ -54,6 +59,8 @@ public struct SessionInput {
     let info: SessionInfo, events: [SessionEvent], notNow: [Date], alive: Bool?, question: String?
     /// When you took it off the list.
     var closed: Date? = nil
+    var progress: TaskCount? = nil
+    var ending: Ending? = nil
 }
 
 private let day: TimeInterval = 24 * 3600
@@ -75,11 +82,12 @@ func makeSnapshot(_ inputs: [SessionInput], problems: [Tool: String], now: Date)
         let running = line.state == .working ? line.helpers.filter { $0.end == nil }.count : 0
         let place = line.state == .working ? place(line.steps.filter { $0.at >= line.since }, now: now) : nil
         rows.append(Row(tool: input.info.key.tool, toolName: input.info.key.tool.name, id: input.info.key.id, title: input.info.title,
-                        status: status(line, place: place, helpers: running, now: now), state: line.state, since: line.since,
+                        status: status(line, tool: input.info.key.tool, place: place, helpers: running, ending: input.ending, now: now), state: line.state, since: line.since,
                         question: line.state == .needsYou ? words(line.spans.last?.ask, input.question) : nil,
                         look: look(input.info.key.id), place: place,
                         spans: line.spans.filter { ($0.end ?? now) > start }, steps: line.steps.filter { $0.at > start },
-                        helpers: line.helpers.filter { ($0.end ?? now) > start }, helpersNow: running, inTerminal: input.info.inTerminal))
+                        helpers: line.helpers.filter { ($0.end ?? now) > start }, helpersNow: running, inTerminal: input.info.inTerminal,
+                        folder: folder(input.info), progress: line.state == .working || line.state == .needsYou ? left(input.progress) : nil))
     }
     let order: [State] = [.needsYou, .working, .yourTurn, .closed]
     rows.sort { a, b in
@@ -92,6 +100,13 @@ func makeSnapshot(_ inputs: [SessionInput], problems: [Tool: String], now: Date)
     return Snapshot(now: now, headline: headline(working: count[.working] ?? 0, waiting: count[.needsYou] ?? 0),
                     waitedMinutes: Int(waited / 60), problems: Tool.allCases.compactMap { problems[$0] }, sessions: rows, hidden: hidden)
 }
+
+private func folder(_ info: SessionInfo) -> String? {
+    let name = URL(fileURLWithPath: info.folder.isEmpty ? "/" : info.folder).lastPathComponent
+    return name == "/" || name == info.title ? nil : name
+}
+
+private func left(_ progress: TaskCount?) -> TaskCount? { progress.flatMap { $0.done < $0.total ? $0 : nil } }
 
 /// What it did most in the last 20 seconds, looked at every 4 seconds so a character doesn't dart about.
 func place(_ steps: [Step], now: Date) -> StepKind? {
@@ -117,19 +132,22 @@ private func headline(working: Int, waiting: Int) -> String {
     "\(countWord(working)) working, \(countWord(waiting).lowercased()) \(waiting < 2 ? "needs" : "need") you"
 }
 
-private func status(_ line: Timeline, place: StepKind?, helpers: Int, now: Date) -> String {
+private func status(_ line: Timeline, tool: Tool, place: StepKind?, helpers: Int, ending: Ending?, now: Date) -> String {
     let seconds = now.timeIntervalSince(line.since), time = minutesText(seconds), ago = seconds < 60 ? "just now" : "\(time) ago"
     switch line.state {
     case .needsYou: return seconds < 60 ? "Waiting for you" : "Waiting for you, \(time)"
-    case .yourTurn: return "Finished \(ago)"
+    case .yourTurn: return ending == .failed ? "Failed \(ago)" : "Finished \(ago)" + (ending == .toReview ? ", ready for review" : "")
     case .closed: return "Closed \(ago)"
+    case .working where line.onHelpers:
+        return "\(helpers) \(helpers == 1 ? "helper" : "helpers") still working"
     case .working:
         let doing = switch place {
         case .run?: "Running a command"
         case .read?: "Reading a file"
         case .edit?: "Changing a file"
         case .app?: "Using an app"
-        case nil: "Getting started"
+        // The cloud says that it works, not what it does.
+        case nil: tool == .cloud ? "Working" : "Getting started"
         }
         return helpers == 0 ? doing : "\(doing), with \(helpers) \(helpers == 1 ? "helper" : "helpers")"
     }

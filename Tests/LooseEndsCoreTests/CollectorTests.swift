@@ -13,6 +13,12 @@ private final class StubReader: SessionReader {
     var olderTakes: TimeInterval = 0, failsOnce = false
 
     init(_ tool: Tool, roots: [URL] = []) { self.tool = tool; self.roots = roots }
+    private var _changed: [[URL]?] = []
+    var changed: [[URL]?] { lock.withLock { _changed } }
+    func read(since: Date, cursors: [String: Int64], now: Date, changed: [URL]?) throws -> Batch {
+        lock.withLock { _changed.append(changed) }
+        return try read(since: since, cursors: cursors, now: now)
+    }
     func read(since: Date, cursors: [String: Int64], now: Date) throws -> Batch {
         if since.timeIntervalSinceNow < -3600 { Thread.sleep(forTimeInterval: olderTakes) }
         if failsOnce { failsOnce = false; throw CocoaError(.fileReadUnknown) }
@@ -99,7 +105,7 @@ final class CollectorTests: XCTestCase {
     func testAQuestionOutlivesAWeekend() throws {
         let key = SessionKey(tool: .claude, id: "s"), store = try Store(url: file)
         try store.save(sessions: [SessionInfo(key: key, title: "T", folder: "/tmp", inTerminal: false)],
-                       events: [SessionEvent(key: key, at: Date().addingTimeInterval(-70 * 3600), kind: .turnEnded(asks: .question), source: "e")], cursors: [:])
+                       events: [SessionEvent(key: key, at: Date().addingTimeInterval(-70 * 3600), kind: .turnEnded(asks: .question), source: "e")])
         let collector = Collector(readers: [], store: store, every: 0.05)
         var ticks = 0, state: State?
         run(collector) { ticks += 1; state = try? collector.snapshot().sessions.first?.state; return ticks > 6 }
@@ -157,7 +163,25 @@ final class CollectorTests: XCTestCase {
         while reader.reads.count == before, Date().timeIntervalSince(start) < 5 { Thread.sleep(forTimeInterval: 0.02) }
         collector.stop()
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertEqual(reader.changed.last??.map { $0.standardizedFileURL.path }, [watched.standardizedFileURL.path], "it is told where to look")
         XCTAssertEqual(other.reads.count, others)
+    }
+
+    func testASessionThatIsGoneFromItsToolIsLeftOutUntilItIsBack() throws {
+        let reader = StubReader(.cloud), key = SessionKey(tool: .cloud, id: "s")
+        var here = batch(.cloud, question: "Ship it?"); here.present = [key]; reader.result = .success(here)
+        let collector = Collector(readers: [reader], store: try Store(url: file), every: 0.05)
+        func sees(_ count: Int) { let met = expectation(description: "\(count)"); met.assertForOverFulfill = false
+            collector.later(0) { @Sendable func look() { if try! collector.snapshot().sessions.count == count { met.fulfill() } else { collector.later(0.02) { look() } } }; look() }
+            wait(for: [met], timeout: 5) }
+        run(collector) { reader.reads.count >= 3 }
+        sees(1); var gone = Batch(); gone.present = []; reader.result = .success(gone); sees(0)
+        reader.result = .failure(CocoaError(.fileNoSuchFile)); Thread.sleep(forTimeInterval: 0.2); sees(0)
+        collector.stop()
+        // Archived while the app was closed.
+        let again = StubReader(.cloud); again.result = .success(gone)
+        let later = Collector(readers: [again], store: try Store(url: file)); run(later) { again.reads.count >= 3 }; later.stop()
+        XCTAssertEqual(try later.snapshot().sessions.count, 0)
     }
 
     func testNotNowTurnsRedOffInTheSnapshot() throws {
@@ -192,6 +216,54 @@ final class CollectorTests: XCTestCase {
         expectRows(0)
         collector.reopenAll()
         expectRows(1)
+        collector.stop()
+    }
+
+    func testAHiddenToolIsNeitherReadNorShown() throws {
+        let cloud = StubReader(.cloud), other = StubReader(.codex)
+        cloud.result = .success(batch(.cloud)); other.result = .success(batch(.codex))
+        let collector = Collector(readers: [cloud, other], store: try Store(url: file), every: 0.05)
+        func expectTools(_ tools: Set<Tool>, line: UInt = #line) {
+            let done = expectation(description: "read")
+            collector.later(0) { XCTAssertEqual((try? collector.snapshot().sessions.map(\.tool)).map(Set.init), tools, line: line); done.fulfill() }
+            wait(for: [done], timeout: 5)
+        }
+        run(collector) { cloud.reads.count >= 4 }
+        expectTools([.cloud, .codex])
+        cloud.result = .failure(CocoaError(.fileNoSuchFile))
+        while collector.problems.isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        collector.show(.cloud, false)
+        expectTools([.codex])
+        XCTAssertEqual(collector.problems, [:], "nor is its problem")
+        let reads = cloud.reads.count
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(cloud.reads.count, reads)
+        cloud.result = .success(batch(.cloud))
+        collector.show(.cloud, true)
+        expectTools([.cloud, .codex])
+        XCTAssertGreaterThan(cloud.reads.count, reads, "read at once, even after a failure")
+        collector.stop()
+    }
+
+    func testAToolHiddenFromTheStartIsNeverRead() throws {
+        let cloud = StubReader(.cloud), collector = Collector(readers: [cloud], store: try Store(url: file), every: 0.05)
+        collector.show(.cloud, false)
+        var ticks = 0
+        run(collector) { ticks += 1; return ticks > 5 }
+        collector.stop()
+        XCTAssertEqual(cloud.reads.count, 0)
+    }
+
+    func testOneToolCanBeReadAgainAtOnce() throws {
+        let cloud = StubReader(.cloud), other = StubReader(.codex)
+        let collector = Collector(readers: [cloud, other], store: try Store(url: file), every: 60)
+        run(collector) { cloud.reads.count >= 3 && other.reads.count >= 3 }
+        cloud.result = .success(batch(.cloud))
+        let done = expectation(description: "read")
+        collector.readNow(.cloud)
+        collector.later(0) { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(cloud.reads.count, 4); XCTAssertEqual(other.reads.count, 3)
         collector.stop()
     }
 

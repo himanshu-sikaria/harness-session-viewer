@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Tool: String, Codable, Sendable, CaseIterable { case claude, codex, antigravity }
+public enum Tool: String, Codable, Sendable, CaseIterable { case claude, cloud, codex, antigravity }
 
 /// The four places work happens: a command, a read, a change, another app.
 public enum StepKind: String, Codable, Sendable { case run, read, edit, app }
@@ -13,6 +13,8 @@ public enum EventKind: Codable, Equatable, Sendable {
     case turnEnded(asks: AskKind?)
     /// The turn is over, but a question from it may still be open.
     case turnPaused
+    /// You stopped the turn, or it broke off. Nothing it started is waited for.
+    case turnStopped
     case closed
     case askOpened(AskKind, id: String)
     case askClosed(id: String)

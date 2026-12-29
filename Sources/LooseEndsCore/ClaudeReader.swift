@@ -17,11 +17,23 @@ public final class ClaudeReader: SessionReader {
         var box: String?
         var lastRow: Date?
         var closedAt: Date?
+        var helping = false   // at least one helper is still at work
+        var prompting: Bool?   // a permission prompt is up; nil until the status file has been looked at
+        var tasks: [String: Bool] = [:]   // the agent's task list: number, and whether it's done
+        var made = 0
+        var plan: [String] = []   // the desktop app's list for the current turn: the status of each step
+        var progress: TaskCount {
+            plan.isEmpty ? TaskCount(done: tasks.values.filter { $0 }.count, total: tasks.count)
+                : TaskCount(done: plan.filter { $0 == "completed" }.count, total: plan.count)
+        }
         var title: String { custom ?? agent ?? ai ?? URL(fileURLWithPath: folder).lastPathComponent }
         var scripted: Bool { entrypoint.hasPrefix("sdk") }
         var inTerminal: Bool { entrypoint == "cli" }
     }
     private var memory: [String: Memory] = [:]
+    /// When every project folder was last looked through, and which of them hold a session of late.
+    private var walked: Date?
+    private var current: Set<String> = []
 
     public init(home: URL, startedAt: @escaping (Int32) -> Date? = processStart) {
         projects = home.appendingPathComponent(".claude/projects")
@@ -30,16 +42,29 @@ public final class ClaudeReader: SessionReader {
     }
 
     public func read(since: Date, cursors: [String: Int64], now: Date) throws -> Batch {
+        try read(since: since, cursors: cursors, now: now, changed: nil)
+    }
+
+    /// There can be thousands of project folders. After a change only the ones it happened in are looked through, and
+    /// otherwise the ones in use, with all of them once a minute in case macOS didn't mention something.
+    public func read(since: Date, cursors: [String: Int64], now: Date, changed: [URL]?) throws -> Batch {
         var batch = Batch()
-        let files = FileManager.default
-        for project in try files.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil) {
+        let files = FileManager.default, places = changed?.map { ($0.path + "/").replacingOccurrences(of: "//", with: "/") }
+        let named = places.map { Set($0.filter { $0.hasPrefix(projects.path + "/") }.compactMap { $0.dropFirst(projects.path.count + 1).split(separator: "/").first.map(String.init) }) }
+        let due = cursors.isEmpty || walked.map { abs(now.timeIntervalSince($0)) >= 60 } ?? true
+        let all = places?.contains(projects.path + "/") ?? due
+        let folders = try all ? files.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil) : (named ?? current).sorted().map { projects.appendingPathComponent($0) }
+        if all { walked = now; current = [] }
+        func touched(_ folder: URL) -> Bool { all || places?.contains { $0.hasPrefix(folder.path + "/") } ?? true }
+        for project in folders {
             let entries = (try? files.contentsOfDirectory(at: project, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             for file in entries where file.pathExtension == "jsonl" {
                 guard let changed = modified(file), changed >= since else { continue }
+                current.insert(project.lastPathComponent)
                 try? readSession(file, since: since, cursor: cursors[file.path], into: &batch)
             }
             for folder in entries where folder.pathExtension.isEmpty {
-                guard let known = memory[folder.lastPathComponent], !known.scripted else { continue }
+                guard let known = memory[folder.lastPathComponent], !known.scripted, touched(folder) else { continue }
                 readHelpers(of: folder, since: since, cursors: cursors, now: now, into: &batch)
             }
         }
@@ -57,7 +82,7 @@ public final class ClaudeReader: SessionReader {
         guard !read.rows.isEmpty else { return }
 
         var known = memory[id] ?? Memory()
-        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil }
+        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil; known.tasks = [:]; known.made = 0; known.plan = [] }
         var events: [SessionEvent] = []
         var asked: [Asked] = []
         for row in read.rows {
@@ -90,6 +115,7 @@ public final class ClaudeReader: SessionReader {
         batch.sessions.append(SessionInfo(key: key, title: known.title, folder: known.folder, inTerminal: known.inTerminal))
         batch.events += events
         if !asked.isEmpty { batch.questions[key] = asked }
+        batch.progress[key] = known.progress
     }
 
     /// Keeps only what the events need, dropping tool output, file contents and pictures.
@@ -107,7 +133,7 @@ public final class ClaudeReader: SessionReader {
             var block = block
             switch block["type"] as? String {
             case "tool_result": block["content"] = nil
-            case "tool_use": if !Self.asks(block["name"] as? String ?? "") { block["input"] = nil }
+            case "tool_use": if !Self.reads(block["name"] as? String ?? "") { block["input"] = nil }
             case "text": break
             default: return nil
             }
@@ -123,7 +149,10 @@ public final class ClaudeReader: SessionReader {
         return (queued["origin"] as? [String: Any])?["kind"] as? String == "human"
     }
 
-    private static func asks(_ name: String) -> Bool { name == "AskUserQuestion" || name.hasSuffix("ccd_turn__wrap_up") }
+    /// The tools whose input matters here.
+    private static func reads(_ name: String) -> Bool {
+        ["AskUserQuestion", "TaskUpdate", "TodoWrite"].contains(name) || name.hasSuffix("ccd_turn__wrap_up") || name.hasSuffix("ccd_turn__update_plan")
+    }
 
     private static func fromUser(_ row: [String: Any], _ known: inout Memory) -> [EventKind] {
         let content = (row["message"] as? [String: Any])?["content"]
@@ -135,16 +164,17 @@ public final class ClaudeReader: SessionReader {
                 .filter { known.pending.removeValue(forKey: $0) ?? true }.map { .askClosed(id: $0) }
         }
         let text = content as? String ?? blocks.lazy.compactMap { $0["text"] as? String }.first ?? ""
-        if text.hasPrefix("[Request interrupted") { return [.turnEnded(asks: nil)] }
+        if text.hasPrefix("[Request interrupted") { return [.turnStopped] }
         if row["isMeta"] as? Bool == true || row["isCompactSummary"] as? Bool == true { return [] }
         let origin = (row["origin"] as? [String: Any])?["kind"] as? String
         if origin == nil, ["<command-name>", "<local-command", "<system-reminder>", "<bash-"].contains(where: text.hasPrefix) { return [] }
         known.box = nil
+        known.plan = []
         return [.turnStarted(byUser: origin == nil || origin == "human")]
     }
 
     private static func fromAssistant(_ row: [String: Any], _ known: inout Memory, _ question: inout String?) -> [EventKind] {
-        if row["isApiErrorMessage"] as? Bool == true { return [.turnEnded(asks: nil)] }
+        if row["isApiErrorMessage"] as? Bool == true { return [.turnStopped] }
         let message = row["message"] as? [String: Any] ?? [:]
         let blocks = message["content"] as? [[String: Any]] ?? []
         var kinds: [EventKind] = []
@@ -153,6 +183,7 @@ public final class ClaudeReader: SessionReader {
             let input = block["input"] as? [String: Any] ?? [:]
             let ask: AskKind? = name == "AskUserQuestion" ? .question : name == "ExitPlanMode" ? .plan : nil
             known.pending[id] = ask != nil
+            keepCount(name, input, &known)
             if let ask {
                 kinds.append(.askOpened(ask, id: id))
                 let asked = (input["questions"] as? [[String: Any]] ?? []).compactMap { $0["question"] as? String }
@@ -179,6 +210,33 @@ public final class ClaudeReader: SessionReader {
         return kinds
     }
 
+    private static func keepCount(_ name: String, _ input: [String: Any], _ known: inout Memory) {
+        switch name {
+        case "TaskCreate":
+            if known.tasks.values.allSatisfy({ $0 }) { known.tasks = [:] }   // the last list is done, so this starts another
+            known.made += 1
+            known.tasks["\(known.made)"] = false
+        case "TaskUpdate":
+            guard let id = input["taskId"] as? String, let status = input["status"] as? String else { return }
+            known.tasks[id] = status == "deleted" ? nil : status == "completed"
+            known.made = max(known.made, Int(id) ?? 0)
+        case "TodoWrite":
+            let todos = input["todos"] as? [[String: Any]] ?? []
+            known.tasks = Dictionary(uniqueKeysWithValues: todos.enumerated().map { ("todo \($0)", $1["status"] as? String == "completed") })
+        case _ where name.hasSuffix("ccd_turn__wrap_up"):
+            known.plan = []
+        case _ where name.hasSuffix("ccd_turn__update_plan"):
+            if let items = input["items"] as? [[String: Any]] { known.plan = items.map { $0["status"] as? String ?? "pending" } }
+            if input["advance"] as? Bool == true {
+                if let now = known.plan.firstIndex(of: "in_progress") { known.plan[now] = "completed" }
+                if let next = known.plan.firstIndex(of: "pending") { known.plan[next] = "in_progress" }
+            }
+            for number in input["done"] as? [Int] ?? [] where known.plan.indices.contains(number - 1) { known.plan[number - 1] = "completed" }
+            if let start = input["start"] as? Int, known.plan.indices.contains(start - 1) { known.plan[start - 1] = "in_progress" }
+        default: break
+        }
+    }
+
     private static func step(_ name: String) -> StepKind? {
         switch name {
         case "Read", "Grep", "Glob", "Skill", "ToolSearch": .read
@@ -194,6 +252,7 @@ public final class ClaudeReader: SessionReader {
     /// A helper's cursor is 0 while it runs, and its file's size once it has ended.
     private func readHelpers(of session: URL, since: Date, cursors: [String: Int64], now: Date, into batch: inout Batch) {
         let key = SessionKey(tool: .claude, id: session.lastPathComponent)
+        memory[key.id]?.helping = false
         let wanted: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         guard let walk = FileManager.default.enumerator(at: session.appendingPathComponent("subagents"), includingPropertiesForKeys: Array(wanted)) else { return }
         for case let file as URL in walk where file.pathExtension == "jsonl" && file.lastPathComponent.hasPrefix("agent-") {
@@ -207,7 +266,7 @@ public final class ClaudeReader: SessionReader {
                 batch.events.append(SessionEvent(key: key, at: start, kind: .helperStarted(id: id), source: "\(id)#start"))
                 batch.cursors[file.path] = 0
             }
-            guard Self.saysFinished(file) || now.timeIntervalSince(changed) > 30 * 60 else { continue }
+            guard Self.saysFinished(file) || now.timeIntervalSince(changed) > 30 * 60 else { memory[key.id]?.helping = true; continue }
             let last = (try? LogTail.lastTime(file)) ?? changed
             batch.events.append(SessionEvent(key: key, at: last, kind: .helperEnded(id: id), source: "\(id)#end"))
             batch.cursors[file.path] = size
@@ -237,9 +296,12 @@ public final class ClaudeReader: SessionReader {
 
     // MARK: Is it still running?
 
+    /// What `waitingFor` says when the agent can't go on without your permission. "dialog open" can be any menu you opened yourself.
+    private static let prompts: Set = ["permission prompt", "sandbox request", "worker request"]
+
     private func addLiveness(to batch: inout Batch) {
         guard let entries = try? FileManager.default.contentsOfDirectory(at: live, includingPropertiesForKeys: nil) else { return }
-        var status: [String: (idle: Bool, updated: Date)] = [:]
+        var status: [String: (idle: Bool, prompts: Bool, updated: Date)] = [:]
         for entry in entries where entry.pathExtension == "json" {
             guard let data = try? Data(contentsOf: entry), let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = fields["sessionId"] as? String, let pid = fields["pid"] as? Int32, let began = startedAt(pid) else { continue }
@@ -247,14 +309,24 @@ public final class ClaudeReader: SessionReader {
             // Left behind by a process that is gone: this number now belongs to another program.
             if let written, began > written.addingTimeInterval(2) { continue }
             let updated = written ?? .distantPast
-            status[id] = (fields["status"] as? String == "idle", updated)
+            let prompts = fields["status"] as? String == "waiting" && Self.prompts.contains(fields["waitingFor"] as? String ?? "")
+            status[id] = (fields["status"] as? String == "idle", prompts, updated)
         }
         for (id, known) in memory where !known.scripted {
             guard let last = known.lastRow else { continue }
             let key = SessionKey(tool: .claude, id: id)
             if let now = status[id] {
-                batch.alive[key] = !(now.idle && now.updated >= last)
+                batch.alive[key] = known.helping || !(now.idle && now.updated >= last)
                 memory[id]?.closedAt = nil
+                // A question has a dialog of its own, which the log already told us about. On the first look, a prompt
+                // from before the app started may have been answered since, so that is said either way.
+                let prompts = now.prompts && !known.pending.values.contains(true)
+                if prompts != known.prompting, now.updated > .distantPast {
+                    let at = "\(Int64(now.updated.timeIntervalSince1970 * 1000))"
+                    batch.events.append(SessionEvent(key: key, at: now.updated, kind: prompts ? .askOpened(.permission, id: "prompt") : .askClosed(id: "prompt"),
+                                                     source: "prompt@\(at)" + (prompts ? "" : "#answered")))
+                    memory[id]?.prompting = prompts
+                }
             } else {
                 batch.alive[key] = false
                 // The desktop app stops idle sessions by itself, so only a terminal one has really been closed.

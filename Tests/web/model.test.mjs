@@ -26,6 +26,11 @@ test('only a waiting session offers an answer and Not now', () => {
   assert.deepEqual(sent.map((m) => [m.type, m.id]), [['open', wait.id], ['notNow', wait.id], ['open', wait.id]])
   tag.update(work); assert.equal(answer.parentNode.hidden, true)
 })
+test('a cloud session wears a small cloud, and words that say so', () => {
+  const tag = sessionTag(), [wait] = fixture().sessions, dot = () => tag.el.all('span')[0].className
+  tag.update({ ...wait, tool: 'cloud', toolName: 'Claude cloud' }); assert.equal(dot(), 'dot cloud'); assert.ok(tag.el.all('button').some((b) => b.textContent === 'Answer in Claude cloud'))
+  tag.update(wait); assert.equal(dot(), 'dot')
+})
 test('any session that is not working can be closed', () => {
   const { sent, el } = page(), tag = sessionTag(), [wait, work] = fixture().sessions, close = tag.el.all('button').find((b) => b.textContent === 'Close'), actions = tag.el.children.at(-1)
   const shown = (row) => { tag.update(row); return !close.hidden }

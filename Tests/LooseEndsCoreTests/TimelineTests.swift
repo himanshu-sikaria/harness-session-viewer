@@ -26,6 +26,12 @@ final class TimelineTests: XCTestCase {
     private let asked: [(Double, EventKind)] = [(0, .turnStarted(byUser: true)), (1, .step(.run)), (5, .turnEnded(asks: .endedWithQuestion))]
     private let finished: [(Double, EventKind)] = [(0, .turnStarted(byUser: true)), (1, .step(.run)), (5, .turnEnded(asks: nil))]
 
+    func testAnAnswerToNothingChangesNothing() {
+        let waitsForHelper: [(Double, EventKind)] = [(0, .turnStarted(byUser: true)), (1, .helperStarted(id: "h")), (2, .turnEnded(asks: nil)), (3, .askClosed(id: "prompt")), (4, .helperEnded(id: "h"))]
+        XCTAssertEqual(run(waitsForHelper, now: 5).state, .yourTurn, "still finished once its last helper is")
+        XCTAssertEqual(run(finished + [(6, .askClosed(id: "prompt"))], now: 7).state, .yourTurn)
+    }
+
     func testWorkThenQuestionIsNeedsYou() {
         let r = run(asked, now: 23)
         XCTAssertEqual(r.state, .needsYou)
@@ -121,6 +127,32 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(timeline([step, step], notNow: [], alive: true, now: t(2)).steps, [Step(at: t(1), kind: .run)])
     }
 
+    // MARK: Helpers left running when the turn ends
+
+    private let handedOver: [(Double, EventKind)] = [(0, .turnStarted(byUser: true)), (1, .helperStarted(id: "a")), (2, .helperStarted(id: "b")), (3, .turnEnded(asks: nil))]
+    func testStillWorkingUntilTheLastHelperEnds() {
+        XCTAssertEqual(run(handedOver, now: 4).state, .working)
+        XCTAssertEqual(run(handedOver + [(5, .helperEnded(id: "a"))], now: 6).state, .working)
+        let done = run(handedOver + [(5, .helperEnded(id: "a")), (7, .helperEnded(id: "b"))], now: 8)
+        XCTAssertEqual(done.state, .yourTurn); XCTAssertEqual(done.since, t(7))
+    }
+    func testAHelperEndingInTheNextTurnDoesNotEndIt() {
+        let next = handedOver + [(4, .turnStarted(byUser: false)), (5, .helperEnded(id: "a")), (6, .helperEnded(id: "b"))]
+        XCTAssertEqual(run(next, now: 7).state, .working)
+        XCTAssertEqual(run(next + [(8, .turnEnded(asks: nil))], now: 9).state, .yourTurn)
+    }
+    func testAQuestionIsRedWhileHelpersRun() {
+        XCTAssertEqual(run([(0, .turnStarted(byUser: true)), (1, .helperStarted(id: "a")), (3, .turnEnded(asks: .box))], now: 4).state, .needsYou)
+    }
+    func testStoppingTheTurnDoesNotWaitForHelpers() {
+        XCTAssertEqual(run([(0, .turnStarted(byUser: true)), (1, .helperStarted(id: "a")), (3, .turnStopped)], now: 4).state, .yourTurn)
+    }
+    func testHelpersThatWentQuietAreNotWaitedForForever() {
+        XCTAssertEqual(run(handedOver, alive: nil, now: 20).state, .working)
+        XCTAssertEqual(run(handedOver, alive: nil, now: 40).state, .yourTurn)
+        XCTAssertEqual(run(handedOver, alive: false, now: 4).state, .yourTurn)
+    }
+
     func testHelperSlotsDoNotCollide() {
         let r = run([(0, .turnStarted(byUser: true)),
                      (1, .helperStarted(id: "a")), (2, .helperStarted(id: "b")),
@@ -136,8 +168,17 @@ final class TimelineTests: XCTestCase {
     func testEndsWithQuestion() {
         XCTAssertTrue(endsWithQuestion("Ship it?"))
         XCTAssertTrue(endsWithQuestion("Which one? Both work."))
-        XCTAssertTrue(endsWithQuestion("?" + String(repeating: "x", count: 299)))
-        XCTAssertFalse(endsWithQuestion("?" + String(repeating: "x", count: 300)))
+        XCTAssertTrue(endsWithQuestion("? " + String(repeating: "x", count: 298)))
+        XCTAssertFalse(endsWithQuestion("? " + String(repeating: "x", count: 299)))
         XCTAssertFalse(endsWithQuestion(""))
+    }
+    func testAQuestionMarkInsideALinkOrCodeIsNoQuestion() {
+        for text in ["The report is at https://example.com/run?id=42 and all tests pass.", "I used `value?.count ?? 0` to fix the crash.", "`name` is now a `String?` everywhere.",
+                     "```\nlet a = b ? c : d\nlet e = f?\n```\nDone."] {
+            XCTAssertFalse(endsWithQuestion(text), text)
+        }
+        for text in ["Shall I run `rm -rf build`?", "**Ship it?**", "(Or wait?)", "Really?!", "Merge it? 🙂", "準備はいい？次へ", "See https://example.com/run?id=42. Ship it?", "\u{201C}Ready?\u{201D}", "Which one?\n1. a\n2. b"] {
+            XCTAssertTrue(endsWithQuestion(text), text)
+        }
     }
 }

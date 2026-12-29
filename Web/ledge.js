@@ -20,7 +20,7 @@ const place = (i, width) => { const side = width / 2 - 190, gap = side / 3, from
 export function mountLedge(root) {
   const view = make('div', 'ledge'), canvas = make('canvas'), folk = make('div', 'folk'), card = make('div', 'card'), tag = sessionTag()
   canvas.setAttribute('aria-hidden', 'true'); card.append(tag.el); card.hidden = true; view.append(canvas, folk, card); root.append(view)
-  const still = reducedMotion, slots = new Map(), key = (s) => s.tool + s.id
+  const still = reducedMotion(), slots = new Map(), key = (s) => s.tool + s.id
   const moved = new Map() // where you dragged someone, as a share of the strip's width
   let open = null, closing = 0, sentHits = '', width = innerWidth, drag = null
   const within = (x) => Math.max(50, Math.min(width - 50, Math.round(x)))
@@ -72,6 +72,7 @@ export function mountLedge(root) {
       const L = x - 45; const put = (c, a, b, w, h) => { g.fillStyle = c; g.fillRect(a, b, w, h) }
       put('#211C2B', L - 3, FLOOR - 36, 96, 36); put('#E2A86C', L, FLOOR - 33, 90, 9); put('#C98A52', L, FLOOR - 24, 90, 24); put('#B57A45', L + 44, FLOOR - 24, 3, 24)
       put('#211C2B', x - 21, FLOOR - 56, 42, 26); put(works ? '#4A5168' : '#3A3F4E', x - 18, FLOOR - 53, 36, 20); put(works ? color : '#6B7185', x - 3, FLOOR - 46, 6, 6) }
+    if (s.tool === 'cloud') drawGlyph(g, 'cloud', Math.round(x) - 11, FLOOR + 2, 2, '#FFFFFF') // on the shelf, below whoever runs in the cloud
     // until the hop is over, or until the next one
     return bounces ? 166 : !hops ? Infinity : ((lift ? 1 - t * 6 % 1 : HOP - t * 6 % HOP) / 6) * 1000 + 10
   }
@@ -110,5 +111,5 @@ export function mountLedge(root) {
     order = people.update(shown)
     if (open) { const p = order.find((q) => key(q.row) === open); p ? tag.update(p.row) : hide(true) }
     loop.wake()
-  }, setVisible(v) { if (!v) hide(true); loop.set(v) }, pointer, setPlaces(all) { moved.clear(); for (const [k, x] of Object.entries(all)) moved.set(k, x); loop.wake() }, destroy() { loop.set(false); removeEventListener('resize', resize); view.remove() } }
+  }, setVisible(v) { if (!v) hide(true); loop.set(v) }, pointer, setPlaces(all) { moved.clear(); for (const [k, x] of Object.entries(all)) moved.set(k, x); loop.wake() } }
 }

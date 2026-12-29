@@ -7,6 +7,7 @@
   ],
   "sessions" : [
     {
+      "folder" : "tmp",
       "helpers" : [
 
       ],
@@ -704,6 +705,7 @@
       "toolName" : "Claude Code"
     },
     {
+      "folder" : "tmp",
       "helpers" : [
         {
           "end" : 1778305880000,
@@ -1959,6 +1961,7 @@
       "toolName" : "Claude Code"
     },
     {
+      "folder" : "tmp",
       "helpers" : [
 
       ],
@@ -2576,6 +2579,7 @@
       "toolName" : "Codex"
     },
     {
+      "folder" : "tmp",
       "helpers" : [
 
       ],
