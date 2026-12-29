@@ -47,12 +47,6 @@ extension SessionReader {
     }
 }
 
-/// The line that holds the last question mark, short enough for a card.
-func questionLine(_ text: String) -> String {
-    let lines = text.split(separator: "\n"), line = lines.last { asks(String($0)) } ?? lines.last { $0.contains("?") } ?? Substring(text)
-    return String(line.trimmingCharacters(in: .whitespaces).suffix(300))
-}
-
 func modified(_ url: URL) -> Date? {
     try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
 }

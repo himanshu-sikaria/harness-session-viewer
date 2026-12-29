@@ -30,7 +30,7 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 | **Needs you** | A question, plan approval or permission prompt is open, or the turn ended with a question | Red, loose thread, red mark |
 | Your turn | The turn finished without a question | Pale thread, lights out |
 
-- "Ended with a question" means a sentence in the last 300 characters of the final message ends with a question mark (one inside a link or code doesn't count), or a question in the Claude desktop app's next-step box.
+- "Ended with a question" means a sentence in the last 300 characters of the final message ends with a question mark (one inside a link, code or quotation marks doesn't count), or a question in the Claude desktop app's next-step box.
 - A permission prompt in a terminal is read from the status file Claude Code keeps for each running session.
 - For a cloud session, Claude's own list says how the last turn ended: `need_input`, `blocked` and `waiting` count as a question. It also says when a run failed or is ready for review.
 - Red clears when you reply, close the session or choose **Not now**.

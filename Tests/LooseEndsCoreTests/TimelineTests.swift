@@ -181,4 +181,24 @@ final class TimelineTests: XCTestCase {
             XCTAssertTrue(endsWithQuestion(text), text)
         }
     }
+    /// Mentioning a question isn't asking it.
+    func testAQuestionInQuotesIsNoQuestionToYou() {
+        let long = String(repeating: "The option is only in the settings menu. ", count: 9)
+        for text in ["I'd have the app ask once, the first time it opens: \"Show cloud sessions too?\"", "The label now says \u{201C}Ready?\u{201D} and all tests pass.", "\"Ready?\" is the new label.",
+                     "It says \"" + long + "or not?\" and stops."] {
+            XCTAssertFalse(endsWithQuestion(text), text)
+        }
+        for text in ["Should the label say \"Ready?\" or \"Go?\"?", "The label says \"Ready?\". Keep it?", "It isn't 5\" wide. Is 6 fine?", "\"Ready?\""] {
+            XCTAssertTrue(endsWithQuestion(text), text)
+        }
+    }
+    func testTheCardShowsTheQuestionFromItsStart() {
+        let before = "I would keep it off for the public version, because people should choose that themselves. The downside is that some may not find it. "
+        XCTAssertEqual(questionLine(before + "Shall I add a hint? It takes a few minutes."), "Shall I add a hint?")
+        XCTAssertEqual(questionLine(before + "**Two ways.** Add a hint? Or a menu item?"), "Add a hint? Or a menu item?", "questions in a row belong together")
+        XCTAssertEqual(questionLine(before + "Shall I run `a ? b : c. d` and open https://example.com/?a=1 now?"), "Shall I run `a ? b : c. d` and open https://example.com/?a=1 now?")
+        XCTAssertEqual(questionLine(before + "Ship \u{1F642} it? The dialog asks \"Sure?\" first."), "Ship \u{1F642} it?")
+        XCTAssertEqual(questionLine("Both work. Which one?\n1. a\n2. b"), "Both work. Which one?", "a short line is shown whole")
+        XCTAssertTrue(questionLine("Shall I " + String(repeating: "really ", count: 90) + "go?").hasPrefix("Shall I really"), "too long loses its end, not its start")
+    }
 }

@@ -34,13 +34,44 @@ public struct Timeline: Equatable, Sendable {
 private let closesAfter: TimeInterval = 12 * 3600
 private let quietLimit: TimeInterval = 30 * 60
 
-public func endsWithQuestion(_ text: String) -> Bool { asks(String(text.suffix(300))) }
+public func endsWithQuestion(_ text: String) -> Bool { matches(questionMark, String(prose(text).suffix(300))) != [] }
 
-/// A question mark that ends a sentence, not one inside a link or a piece of code.
-func asks(_ text: String) -> Bool {
-    let prose = text.replacingOccurrences(of: "```[\\s\\S]*?```", with: " ", options: .regularExpression)
-        .replacingOccurrences(of: "`[^`\n]*`", with: "x", options: .regularExpression)
-    return prose.range(of: "[?\u{FF1F}](?=$|[\\s!?)\\]}*_\"'~>|\u{2019}\u{201D}\u{300D}])|\u{FF1F}", options: .regularExpression) != nil
+/// A question mark that ends a sentence.
+private let questionMark = "[?\u{FF1F}](?=$|[\\s!?)\\]}*_\"'~>|\u{2019}\u{201D}\u{300D}])|\u{FF1F}"
+
+private func matches(_ pattern: String, _ text: String) -> [NSRange] {
+    (try? NSRegularExpression(pattern: pattern, options: .anchorsMatchLines))?.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)).map(\.range) ?? []
+}
+
+/// The text with code and quotations blanked out, because a question mark in there asks you nothing.
+/// It keeps its length, so that a place in it is the same place in the text. A line that is nothing but a quotation stays.
+private func prose(_ text: String) -> String {
+    let quoted = "(?:\"[^\"\n]*\"|\u{201C}[^\u{201D}\n]*\u{201D})", all = NSMutableString(string: text)
+    for (pattern, blank) in [("```[\\s\\S]*?```", "\n"), ("`[^`\n]*`", "x"), ("(?!^\(quoted)[ \t]*$)\(quoted)", "x")] {
+        for range in matches(pattern, all as String) { all.replaceCharacters(in: range, with: String(repeating: blank, count: range.length)) }
+    }
+    return all as String
+}
+
+/// The last question, from its start, for a card. Questions in a row belong together, and a short line is shown whole.
+func questionLine(_ text: String) -> String {
+    let all = text as NSString, clean = prose(text), plain = clean as NSString
+    let mark = matches(questionMark, clean).last ?? all.range(of: "?", options: .backwards)
+    guard mark.location != NSNotFound else { return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)) }
+    var line = NSRange(location: 0, length: 0)
+    all.getLineStart(&line.location, end: nil, contentsEnd: &line.length, for: mark)
+    line.length -= line.location
+    var show = line
+    if line.length > 90 {
+        // Where each sentence of the line starts, and whether the one before it was a question.
+        let ends = matches("[.!?\u{2026}\u{FF1F}\u{3002}][\"')\\]*_\u{201D}\u{2019}]*(?:\\s+|$)", plain.substring(with: line))
+            .map { NSRange(location: $0.location + line.location, length: $0.length) }
+        let end = ends.first { NSMaxRange($0) > mark.location } ?? NSRange(location: mark.location, length: 1)
+        let start = ends.last { NSMaxRange($0) <= mark.location && !"?\u{FF1F}".contains(plain.substring(with: NSRange(location: $0.location, length: 1))) }
+        show.location = start.map(NSMaxRange) ?? line.location
+        show.length = NSMaxRange(end) - show.location
+    }
+    return String(all.substring(with: show).trimmingCharacters(in: .whitespaces).prefix(300))
 }
 
 /// Turns one session's events into what the views draw.
