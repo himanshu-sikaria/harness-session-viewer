@@ -26,21 +26,19 @@ final class MenuBarTests: XCTestCase {
             menu.performActionForItem(at: index)
         }
     }
-    @MainActor func testAProjectCanBeFollowedOnlyWhileCloudSessionsShow() throws {
+    @MainActor func testFindingProjectsIsASwitchThatSaysWhenMacOSStillHasToAllowIt() throws {
         let bar = MenuBar(), menu = NSMenu()
-        var on = false, asked = 0
-        bar.cloudShown = { on }; bar.onFollow = { asked += 1 }
-        bar.menuNeedsUpdate(menu)
-        XCTAssertNil(try XCTUnwrap(menu.item(withTitle: "Follow a Claude Project…")).action)
-        on = true
-        bar.menuNeedsUpdate(menu); menu.performActionForItem(at: menu.indexOfItem(withTitle: "Follow a Claude Project…"))
-        XCTAssertEqual(asked, 1)
+        var cloud = false, finds = Finding.off, pressed = 0
+        bar.cloudShown = { cloud }; bar.finding = { finds }; bar.onFind = { pressed += 1 }
+        func item(_ title: String) throws -> NSMenuItem { bar.menuNeedsUpdate(menu); return try XCTUnwrap(menu.item(withTitle: title)) }
+        XCTAssertNil(try item("Find Claude Projects").action, "they are cloud sessions")
+        cloud = true; XCTAssertEqual(try item("Find Claude Projects").state, .off); menu.performActionForItem(at: menu.indexOfItem(withTitle: "Find Claude Projects")); XCTAssertEqual(pressed, 1)
+        finds = .on; XCTAssertEqual(try item("Find Claude Projects").state, .on)
+        finds = .notAllowed; XCTAssertEqual(try item("Allow Finding Claude Projects…").state, .off)
     }
-    func testTheListOfFollowedSessionsCanBeEditedAndPastedInto() {
-        let text = followedText(["session_01ExampleLead", "session_01ExampleOther"], ["session_01ExampleLead": "Garden"])
-        XCTAssertEqual(text, "session_01ExampleLead  Garden\nsession_01ExampleOther  (not found)\n")
-        XCTAssertEqual(cloudSessionIDs(in: text + "cse_01ExampleNew"), ["session_01ExampleLead", "session_01ExampleOther", "session_01ExampleNew"])
-        XCTAssertEqual(followedText([], [:]), "")
+    func testTheHelperIsStartedAgainSoonAfterAskingAndSeldomLater() {
+        XCTAssertEqual(helperWait(allowed: true, sinceAsked: 1e6), 15); XCTAssertEqual(helperWait(allowed: nil, sinceAsked: 1e6), 15)
+        XCTAssertEqual(helperWait(allowed: false, sinceAsked: 60), 5); XCTAssertEqual(helperWait(allowed: false, sinceAsked: 3600), 300)
     }
     @MainActor func testAShortcutThatIsTakenIsNotPromised() throws {
         let bar = MenuBar(), menu = NSMenu()

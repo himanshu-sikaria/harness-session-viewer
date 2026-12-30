@@ -97,12 +97,15 @@ test('an open card covers nobody, and pointing at a neighbour switches to them',
     assert.ok(card.y >= 0 && card.y + card.h >= one.y - 1, 'and no gap to lose the pointer in')
   }
 })
-test('one that needs you has a red screen, and nothing floats over its head', () => {
+test('one that needs you has a red screen and a question mark in a bubble by its head', () => {
   const boxes = (state) => { const { root } = settled(state), ops = root.all('canvas')[0].ops; let color
     return ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')).flatMap((o) => { if (o[1] === 'fillStyle') color = o[2]; return o[0] === 'fillRect' ? [{ color, y: o[2], w: o[3], h: o[4] }] : [] }) }
-  const red = (state) => boxes(state).filter((b) => b.color === '#B9553F'), top = Math.min(...boxes('working').map((b) => b.y))
-  assert.deepEqual(red('needsYou'), [{ color: '#B9553F', y: 412, w: 24, h: 14 }]); assert.deepEqual([...red('working'), ...red('yourTurn')], [])
-  assert.equal(Math.min(...boxes('needsYou').map((b) => b.y)), top, 'no higher than the laptop')
+  const of = (state, color) => boxes(state).filter((b) => b.color === color), card = 460 - 100
+  assert.deepEqual(of('needsYou', '#B9553F'), [{ color: '#B9553F', y: 412, w: 24, h: 14 }])
+  const paper = of('needsYou', '#FFF8EC'), mark = of('needsYou', '#D23B22')
+  assert.ok(paper.some((b) => b.w >= 10 && b.h >= 14), 'large enough to notice'); assert.ok(paper.every((b) => b.w <= 12 && b.h <= 14), 'and no larger than it needs to be'); assert.equal(mark.length, 7, 'a whole question mark')
+  assert.ok(Math.min(...boxes('needsYou').map((b) => b.y)) >= card, 'and clear of the card')
+  for (const state of ['working', 'yourTurn']) assert.equal(of(state, '#B9553F').length + of(state, '#FFF8EC').length + of(state, '#D23B22').length, 0, state)
 })
 test('characters take little room, and every pixel of them is whole', () => {
   for (const state of ['working', 'needsYou', 'yourTurn']) {

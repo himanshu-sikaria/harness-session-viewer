@@ -129,7 +129,7 @@ function drawSpriteScaled(sp,sx,sy,s){const{g,GW,GH}=sp;const foot=5+13+10;const
 const sprCache=new Map();
 const spr=o=>{const k=JSON.stringify(o);if(!sprCache.has(k))sprCache.set(k,makeSprite(o));return sprCache.get(k)};
 const GLYPH={cloud:['....XXX....','.XX.XXXXX..','XXXXXXXXXXX','XXXXXXXXXXX','.XXXXXXXXX.'],note:['...XXX','...X.X','...X..','...X..','.XXX..','XXXX..','.XX...'],
-  bang:['XX','XX','XX','XX','..','XX']};
+  bang:['XX','XX','XX','XX','..','XX'],ask:['XXX','..X','.XX','...','.X.']};
 function glyph(k,cx,cy,col){const g=GLYPH[k];const ox=Math.round(cx-g[0].length/2),oy=Math.round(cy-g.length/2);
   obj(()=>g.forEach((r,j)=>[...r].forEach((ch,i)=>{if(ch==='X')px(ox+i,oy+j,hex(col))})),OUT_SPRITE)}
 const RX=7,RY=6,WALL=2.55;

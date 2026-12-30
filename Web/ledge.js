@@ -5,6 +5,7 @@ import { LOOKS, drawPerson, drawGlyph } from './people.js'
 const MOST = 6, SIZE = 2, HEIGHT = 460, FLOOR = 448, LEAVES = 60 * MINUTE, CROSS = 15 * MINUTE
 const BOX = { w: 52, h: 84 }, ABOVE = 100 // how far up the card sits, as in theme.css
 const BRICK = '#B9553F' // the laptop of one that needs you: a softer red than elsewhere, as the strip is always in view
+const PAPER = '#FFF8EC', ASK = '#D23B22' // the bubble of one that needs you, and the question mark in it
 const HOP = 24 // a waiting agent hops once in this many sixths of a second
 
 /// Who stands on the ledge. Finished sessions leave after an hour.
@@ -73,6 +74,10 @@ export function mountLedge(root) {
       const put = (c, a, b, w, h) => { g.fillStyle = c; g.fillRect(x + a, FLOOR - b, w, h) }
       put('#211C2B', -32, 24, 64, 24); put('#E2A86C', -30, 22, 60, 6); put('#C98A52', -30, 16, 60, 16); put('#B57A45', -1, 16, 2, 16)
       put('#211C2B', -14, 38, 28, 18); put(waits ? BRICK : '#4A5168', -12, 36, 24, 14); put(waits ? '#FFE3D6' : color, -2, 31, 4, 4) }
+    if (waits) { // a small speech bubble by the head, below where the card opens
+      const put = (c, a, b, w, h) => { g.fillStyle = c; g.fillRect(x + a, FLOOR - b - lift, w, h) }
+      put('#211C2B', 14, 82, 14, 14); put('#211C2B', 16, 84, 10, 18); put('#211C2B', 14, 68, 6, 4)
+      put(PAPER, 16, 82, 10, 14); put(PAPER, 16, 68, 2, 2); drawGlyph(g, 'ask', x + 18, FLOOR - 80 - lift, 2, ASK) }
     if (s.tool === 'cloud') drawGlyph(g, 'cloud', Math.round(x) - 11, FLOOR + 2, 2, '#FFFFFF') // on the shelf, below whoever runs in the cloud
     // until the hop is over, or until the next one
     return bounces ? 166 : !hops ? Infinity : ((lift ? 1 - t * 6 % 1 : HOP - t * 6 % HOP) / 6) * 1000 + 10

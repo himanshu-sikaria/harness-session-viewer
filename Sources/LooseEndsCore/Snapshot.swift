@@ -163,6 +163,7 @@ private func status(_ line: Timeline, tool: Tool, place: StepKind?, helpers: Int
     let seconds = now.timeIntervalSince(line.since), time = minutesText(seconds), ago = seconds < 60 ? "just now" : "\(time) ago"
     switch line.state {
     case .needsYou: return seconds < 60 ? "Waiting for you" : "Waiting for you, \(time)"
+    case .yourTurn where ending == .unknown: return "Opened \(ago), status not known yet"
     case .yourTurn: return ending == .failed ? "Failed \(ago)" : "Finished \(ago)" + (ending == .toReview ? ", ready for review" : "")
     case .closed: return "Closed \(ago)"
     case .working where line.onHelpers:

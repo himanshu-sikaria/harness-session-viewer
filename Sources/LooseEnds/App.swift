@@ -18,6 +18,7 @@ import LooseEndsCore
     private var jumpKey: HotKey!
     private let panel = BarPanel()
     private let notifier = Notifier()
+    private var helper: ProjectHelper!
     private var snapshot: Snapshot?
     private var hideAll = HideAll()
     private var jumps = Jumps()
@@ -34,7 +35,7 @@ import LooseEndsCore
         let launch = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
         let atLogin = launch == OSType(keyAELaunchedAsLogInItem)
         let settings = UserDefaults.standard
-        settings.register(defaults: ["ledge": true, "view": "list", "cloud": false, "notify": false])
+        settings.register(defaults: ["ledge": true, "view": "list", "cloud": false, "notify": false, "findProjects": false])
         NSApp.mainMenu = Self.menu()
 
         window = MainWindow()
@@ -67,22 +68,24 @@ import LooseEndsCore
             let on = !UserDefaults.standard.bool(forKey: "cloud")
             UserDefaults.standard.set(on, forKey: "cloud")
             self?.feed?.show(cloud: on)
+            self?.helper.update()
         }
-        bar.onFollow = { [weak self] in
-            guard let self, let ids = askWhatToFollow(UserDefaults.standard.stringArray(forKey: "followed") ?? [], feed?.followedNames ?? [:]) else { return }
-            UserDefaults.standard.set(ids, forKey: "followed")
-            feed?.follow(ids)
-        }
+        bar.finding = { [weak self] in self?.helper.finding ?? .off }
+        bar.onFind = { [weak self] in self?.helper.press() }
         bar.taken = { [weak self] in [("J", self?.jumpKey), ("L", self?.hideKey)].filter { $0.1?.works == false }.map(\.0) }
         if settings.bool(forKey: "notify") { notify(true, asked: false) }
         ledge.change { $0.on = settings.bool(forKey: "ledge") }
         if !atLogin { window.show() }
 
+        let folder = home.appendingPathComponent("Library/Application Support/Loose Ends"), page = folder.appendingPathComponent("project.json")
+        helper = ProjectHelper(file: page)
         do {
-            let folder = home.appendingPathComponent("Library/Application Support/Loose Ends")
             feed = try Feed(store: folder.appendingPathComponent("store.sqlite"), home: home, cloud: settings.bool(forKey: "cloud"),
-                            followed: settings.stringArray(forKey: "followed") ?? [])
+                            pages: page,
+                            followed: settings.stringArray(forKey: "followed") ?? [], projects: settings.dictionary(forKey: "projects") as? [String: String] ?? [:],
+                            onFollowed: { UserDefaults.standard.set($0, forKey: "followed") }, onProjects: { UserDefaults.standard.set($0, forKey: "projects") })
             feed?.start { [weak self] in self?.show($0) }
+            helper.update()
             feed?.claude(inFront: NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeApp)
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, isClaude = app?.bundleIdentifier == claudeApp

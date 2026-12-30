@@ -16,7 +16,8 @@ private final class StubList: CloudListing, @unchecked Sendable {
     func sessions(also ids: [String]) throws -> CloudList {
         try lock.withLock {
             _asked += 1; _also.append(ids)
-            return CloudList(rows: try _result.get() + ids.compactMap { _known[$0] }, whole: _whole, gone: _gone.intersection(ids))
+            let listed = try _result.get(), other = ids.filter { id in !listed.contains { $0.id == id } }.compactMap { _known[$0] }
+            return CloudList(rows: listed + other, whole: _whole, gone: _gone.intersection(ids), lookedUp: Set(other.map(\.id)))
         }
     }
     func stop() { lock.withLock { _stopped += 1 } }
@@ -292,7 +293,6 @@ final class CloudReaderTests: XCTestCase {
         let batch = try look(0, row("idle", last: -3))
         XCTAssertEqual(names(batch), ["Example | ", "Garden \"Shed\" 1/2 | Claude project"])
         XCTAssertEqual(batch.present, [key, lead]); XCTAssertTrue(batch.events.allSatisfy { $0.key.id != "session_t" })
-        XCTAssertEqual(reader.names, ["session_lead": "Garden \"Shed\" 1/2", "session_t": "Compare paints"])
     }
 
     func testAProjectWorksForAsLongAsOneOfItsThreadsDoes() throws {
@@ -346,6 +346,127 @@ final class CloudReaderTests: XCTestCase {
         XCTAssertEqual(names(try look(0)), ["Compare paints | Claude project"])
     }
 
+    func testAProjectWhoseChatIsUnknownIsStillOneCharacter() throws {
+        func thread(_ id: String, _ title: String, last: Double, status: String = "idle", ending: String? = "completed", asks: String? = nil) -> CloudSession {
+            var row = project("session_\(id)", title, last: last, status: status, ending: ending, asks: asks); row.project = "11111111-2222-4333-8444-555555555555"; return row
+        }
+        let first = SessionKey(tool: .cloud, id: "session_t"); reader.followed = ["session_t", "session_u"]
+        func see(_ minutes: Double, _ one: CloudSession, _ two: CloudSession) throws -> (Batch, Row?) {
+            list.known = ["session_t": one, "session_u": two]
+            let batch = try look(minutes); XCTAssertEqual(batch.present, [first]); XCTAssertEqual(names(batch), ["Compare paints | Claude project"])
+            alive = batch.alive[first]; question = batch.questions[first]?.last?.text; ending = batch.endings[first]
+            return (batch, try shown(minutes))
+        }
+        let (batch, busy) = try see(3, thread("t", "Compare paints", last: 1), thread("u", "Order wood", last: 2, status: "running", ending: nil))
+        XCTAssertEqual(busy?.state, .working, "one of its threads still works")
+        XCTAssertEqual(batch.details[first]?.project, "chan_0137EWfXHPPeDwCqkCAyqKNk", "a click opens the project")
+        XCTAssertEqual(batch.details[first]?.parts.map(\.text), ["Order wood", "Compare paints"])
+        let (_, red) = try see(6, thread("t", "Compare paints", last: 5, status: "running", ending: nil), thread("u", "Order wood", last: 4, ending: "need_input", asks: "Oak or pine?"))
+        XCTAssertEqual(red?.state, .needsYou, "nobody known to answer it but you"); XCTAssertEqual(red?.question, "Oak or pine?")
+        let (_, done) = try see(12, thread("t", "Compare paints", last: 8), thread("u", "Order wood", last: 11))
+        XCTAssertEqual(done?.state, .yourTurn); XCTAssertEqual(done?.since, at(11))
+    }
+
+    // MARK: Finding projects
+
+    /// The Claude app's log, as far as the reader is concerned.
+    private final class StubLog: @unchecked Sendable {
+        private let lock = NSLock(); private var ids: [String] = [], _kept: [[String]] = []
+        func name(_ more: String...) { lock.withLock { ids += more } }
+        func take() -> [String] { lock.withLock { defer { ids = [] }; return ids } }
+        var kept: [[String]] { lock.withLock { _kept } }
+        func keep(_ all: [String]) { lock.withLock { _kept.append(all) } }
+    }
+    private func finder() -> StubLog {
+        let log = StubLog(); reader = CloudReader(list: list, named: { _ in log.take() }); reader.onFollowed = { log.keep($0) }; reader.on = true
+        return log
+    }
+
+    func testAProjectNamedInTheAppsLogIsFollowedByItself() throws {
+        let log = finder(); log.name("session_t", "session_a", "session_other")
+        list.known = ["session_t": project("session_t", "Compare paints", last: 0, status: "running", ending: nil),
+                      "session_other": CloudSession(id: "session_other", title: "Not in the list", status: "idle", active: true, kind: "anthropic_cloud", last: at(-1), ending: nil, asks: nil)]
+        XCTAssertEqual(names(try look(0, row("idle", last: -3))), ["Example | ", "Compare paints | Claude project"], "a session that is no project stays as it was")
+        XCTAssertEqual(reader.followed, ["session_t"]); XCTAssertEqual(log.kept, [["session_t"]], "so it can be kept for the next start")
+        try look(1, row("idle", last: -3)); XCTAssertEqual(list.also.last, ["session_t"], "the others were asked about once")
+        log.name("session_other", "session_lead"); list.known["session_lead"] = chat(last: 0)
+        XCTAssertEqual(names(try look(2, row("idle", last: -3))), ["Example | ", "Garden \"Shed\" 1/2 | Claude project"]); XCTAssertEqual(list.also.last, ["session_t", "session_lead"])
+    }
+
+    func testAProjectIsLookedUpAsSoonAsTheLogNamesIt() throws {
+        let log = finder(), quiet = row("idle", last: -600); try look(0, quiet)
+        let asked = list.asked; log.name("session_a"); _ = try reader.read(since: .distantPast, cursors: [:], now: at(0.2)); Thread.sleep(forTimeInterval: 0.05)
+        _ = try reader.read(since: .distantPast, cursors: [:], now: at(0.25)); Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(list.asked, asked, "the list has that one already")
+        list.known = ["session_t": project("session_t", "Compare paints", last: 0)]; log.name("session_t")
+        let told = expectation(description: "told"); told.assertForOverFulfill = false; reader.onNew = { told.fulfill() }
+        _ = try reader.read(since: .distantPast, cursors: [:], now: at(0.3)); wait(for: [told], timeout: 2)
+        XCTAssertEqual(names(try look(0.31, quiet)), ["Example | ", "Compare paints | Claude project"], "not only at the next look, two minutes later")
+    }
+
+    func testAnOpenProjectIsFoundWithItsRealName() throws {
+        let garden = "11111111-2222-4333-8444-555555555555", address = "chan_0137EWfXHPPeDwCqkCAyqKNk"
+        final class Pages: @unchecked Sendable { let lock = NSLock(); var open: OpenProject?; var kept: [[String: String]] = []
+            func take() -> OpenProject? { lock.withLock { defer { open = nil }; return open } }; func put(_ p: OpenProject) { lock.withLock { open = p } }; func keep(_ all: [String: String]) { lock.withLock { kept.append(all) } } }
+        let pages = Pages(); reader = CloudReader(list: list, open: { pages.take() }); reader.onProjects = { pages.keep($0) }; reader.on = true
+        /// The name and the lookup arrive separately, so it reads until both are there.
+        func see(_ minutes: Double, _ want: String, _ why: String) throws -> Batch {
+            var batch = Batch()
+            for _ in 0..<300 { batch = try reader.read(since: .distantPast, cursors: [:], now: at(minutes)); if names(batch) == [want] { break }; Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertEqual(names(batch), [want], why); return batch
+        }
+        var thread = project("session_t", "Compare paints", last: 0); thread.project = garden; list.known = ["session_t": thread]
+        pages.put(OpenProject(id: address, name: "Garden", sessions: ["session_t"]))
+        let found = try see(0, "Garden | Claude project", "not the name of its thread")
+        XCTAssertEqual(found.details.values.first?.parts.map(\.text), ["Compare paints"], "which keeps its own")
+        XCTAssertEqual(reader.followed, ["session_t"]); XCTAssertEqual(pages.kept, [[address: "Garden"]], "so it can be kept for the next start")
+        pages.put(OpenProject(id: address, name: nil, sessions: [])); _ = try see(1, "Garden | Claude project", "its title isn't there yet")
+        pages.put(OpenProject(id: address, name: "Shed", sessions: [])); _ = try see(3, "Shed | Claude project", "renamed"); XCTAssertEqual(pages.kept.count, 2)
+        reader = CloudReader(list: list); reader.projects = [address: "Garden"]; reader.followed = ["session_t"]; reader.on = true
+        _ = try see(5, "Garden | Claude project", "after the next start")
+    }
+
+    func testAnOpenedProjectShowsBeforeAnyOfItsSessionsIsKnown() throws {
+        let address = "chan_0137EWfXHPPeDwCqkCAyqKNk", project = SessionKey(tool: .cloud, id: address)
+        let page = OpenProject(id: address, name: "Garden", sessions: [], at: at(-2)), once = StubLog(); once.name("x")
+        reader = CloudReader(list: list, open: { once.take().isEmpty ? nil : page }); reader.on = true
+        func settle(_ minutes: Double, _ want: Set<SessionKey>, always: Int? = nil) throws -> Batch {
+            var batch = Batch()
+            for _ in 0..<300 {
+                batch = try reader.read(since: .distantPast, cursors: [:], now: at(minutes))
+                if let always { XCTAssertEqual(batch.sessions.count, always, "it never blinks") }
+                if batch.present == want { break }; Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertEqual(batch.present, want); return batch
+        }
+        let batch = try settle(1, [project]); XCTAssertEqual(names(batch), ["Garden | Claude project"]); XCTAssertEqual(batch.details[project]?.project, address, "a click opens it")
+        info = batch.sessions.first; batch.events.forEach { events[$0.source] = $0; order.append($0.source) }; alive = batch.alive[project]; ending = batch.endings[project]
+        let row = try XCTUnwrap(shown(1)); XCTAssertEqual(row.state, .yourTurn); XCTAssertEqual(row.status, "Opened 3 min ago, status not known yet")
+        var thread = self.project("session_t", "Compare paints", last: 3, status: "running", ending: nil); thread.project = "11111111-2222-4333-8444-555555555555"
+        list.known = ["session_t": thread]; reader.followed = ["session_t"]
+        XCTAssertEqual(names(try settle(4, [SessionKey(tool: .cloud, id: "session_t")], always: 1)), ["Garden | Claude project"], "then the thread tells how it is doing")
+    }
+
+    func testAFindThatCannotBeReadYetIsTriedAgainForAWhile() throws {
+        let log = finder(); log.name("session_t")
+        try look(0); XCTAssertEqual(list.also.last, ["session_t"]); try look(1); XCTAssertEqual(list.also.last, ["session_t"])
+        list.known = ["session_t": project("session_t", "Compare paints", last: 0)]; try look(2); XCTAssertEqual(reader.followed, ["session_t"])
+        log.name("session_never"); try look(3); try look(8); try look(10); XCTAssertEqual(list.also.last?.contains("session_never"), false, "but not for good")
+    }
+
+    func testAFindSurvivesAnOutage() throws {
+        let log = finder(); try look(0); log.name("session_t"); list.known = ["session_t": project("session_t", "Compare paints", last: 0)]
+        list.result = .failure(ClaudeProgramError(reason: "no answer"))
+        let came = expectation(description: "came"); came.assertForOverFulfill = false; reader.onNew = { came.fulfill() }
+        _ = try? reader.read(since: .distantPast, cursors: [:], now: at(2.1)); wait(for: [came], timeout: 5)
+        try look(4); XCTAssertEqual(reader.followed, ["session_t"])
+    }
+
+    func testAProjectLongOutOfSightIsHardlyAskedAbout() throws {
+        list.known = ["session_t": project("session_t", "Compare paints", last: -5 * 24 * 60)]; reader.followed = ["session_t"]
+        try look(0); try look(3); XCTAssertEqual(list.also.last, []); try look(31); XCTAssertEqual(list.also.last, ["session_t"])
+    }
+
     func testAFollowedSessionStaysWhileItCannotBeReadAndGoesWhenItIsGone() throws {
         list.known = ["session_t": project("session_t", "Compare paints", last: -2)]; reader.followed = ["session_t"]
         try look(0); list.known = [:]
@@ -379,7 +500,8 @@ final class CloudReaderTests: XCTestCase {
         reader.followed = ["session_quiet", "session_red", "session_busy"]
         try look(0)
         XCTAssertTrue(try looks(at: 1)); XCTAssertEqual(list.also.last, ["session_red", "session_busy"])
-        XCTAssertEqual(names(try reader.read(since: .distantPast, cursors: [:], now: at(1.01))).count, 3, "it is still shown")
+        let still = try reader.read(since: .distantPast, cursors: [:], now: at(1.01))
+        XCTAssertEqual(still.details.values.map(\.parts.count), [3], "it is still shown")
         XCTAssertTrue(try looks(at: 2)); XCTAssertEqual(list.also.last?.count, 3)
         reader.claudeInFront = true
         XCTAssertTrue(try looks(at: 3)); XCTAssertEqual(list.also.last?.count, 3, "in the Claude app you may be writing to any of them")

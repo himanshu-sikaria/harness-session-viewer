@@ -10,7 +10,7 @@ public struct CloudSession: Equatable, Sendable {
     let kind: String?
     var last: Date
     /// How its last turn ended, and what it asked for.
-    let ending, asks: String?
+    var ending, asks: String?
     /// The Claude project it belongs to, and whether it is that project's own chat.
     var project: String? = nil
     var leads = false
@@ -25,6 +25,8 @@ public struct CloudList: Sendable {
     let whole: Bool
     /// Sessions asked for by id that no longer exist.
     var gone: Set<String> = []
+    /// Sessions asked for by id that the list itself doesn't have.
+    var lookedUp: Set<String> = []
 }
 
 public protocol CloudListing: AnyObject, Sendable {
@@ -83,7 +85,7 @@ public final class ClaudeProgram: CloudListing, @unchecked Sendable {
             for id in ids where !list.rows.contains(where: { $0.id == id }) {
                 // One that can't be read now is left out, and the rest still counts.
                 do { answer = try ask("get_cloud_session", about: id) } catch let error as ClaudeProgramError where error.reason == "refused" { continue }
-                if let row = (answer["session"] as? [String: Any]).flatMap(Self.session) { list.rows.append(row) }
+                if let row = (answer["session"] as? [String: Any]).flatMap(Self.session) { list.rows.append(row); list.lookedUp.insert(row.id) }
                 if answer["reason"] as? String == "not_found" { list.gone.insert(id) }
             }
             return list

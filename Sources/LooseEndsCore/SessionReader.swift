@@ -50,7 +50,8 @@ public struct Batch: Sendable {
     public init() {}
 }
 
-public enum Ending: Sendable { case failed, toReview }
+/// `unknown`: nothing is known of its turns, only when someone had it open.
+public enum Ending: Sendable { case failed, toReview, unknown }
 
 /// One tool's files. A reader remembers titles and open questions between reads,
 /// so use one instance from one queue.

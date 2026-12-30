@@ -39,9 +39,9 @@ One thread per session, over the last 40 minutes or the whole day. It is tight w
 
 ### Ledge: a strip along the bottom of your screen
 
-![Ledge: a row of characters at desks along the bottom of the screen. One has a red laptop and an open card with its question.](docs/images/ledge.png)
+![Ledge: a row of characters at desks along the bottom of the screen. One has a red laptop, a question mark by its head and an open card with its question.](docs/images/ledge.png)
 
-Up to six characters, always there and mostly still. One that needs you has a red laptop and gives a tiny hop every few seconds.
+Up to six characters, always there and mostly still. One that needs you has a red laptop and a small question mark by its head, and gives a tiny hop every few seconds.
 
 - **Point** at a character to see its question.
 - **Click** to go to that session, or to its app where there is no direct link.
@@ -77,9 +77,17 @@ Claude Code sessions that run in the cloud can stand next to the ones on your Ma
 - The list is refreshed every 5 to 30 seconds while something is going on, most often when one waits for you, and every 2 minutes otherwise.
 - A session you archive or delete there leaves here too.
 - Remote Control sessions are left out, because they run on a computer and not in the cloud.
-- Claude projects are left out of Claude's list, so you say which ones to show. See below.
+- Claude projects are left out of Claude's list. Loose Ends finds them when you open them. See below.
 
-**Claude projects.** Choose **Follow a Claude Project…** in the settings menu and copy the question it shows. Ask it in the project's chat, then paste the whole answer into the box. The project then shows as one character, and its threads don't get their own: point at it to see how each one is doing. A click opens the project's page in the Claude app. It works for as long as any thread you pasted does, and it turns red when the project's chat has a question for you or a thread needs your permission. A thread that starts later isn't known by itself: ask again and paste the new answer, or the project can say it has finished while that thread still works.
+**Claude projects.** A project shows as one character, and its threads don't get their own: point at it to see how each one is doing. A click opens the project's page in the Claude app. It works for as long as any thread known here does, and it turns red when its chat has a question for you or a thread needs your permission.
+
+- **How it is found.** Choose **Find Claude Projects** in the settings menu. macOS asks once whether **Loose Ends Projects** may use Accessibility. From then on, opening a project in the Claude app is enough: Loose Ends takes its name from the page.
+- **What that permission means.** Accessibility lets an app read and control other apps. This small helper only uses it to read the open project's address, title and links to its threads, only while the Claude app is in front. It reads no messages and controls nothing. Its whole code is [one short file](Sources/ProjectHelper/main.swift).
+- **How it is doing.** For that, Loose Ends has to know one of the project's sessions. The page doesn't always link to them, and the Claude app's log names one only now and then. Until then the project says when you opened it and that its status isn't known yet. It is forgotten when Loose Ends restarts, until you open it again.
+- **Without the permission,** a project shows only once the log names one of its sessions, under the name of its first known thread.
+- **Until its chat is known,** a question in any thread turns the project red.
+
+If a thread isn't known here, the project can say it has finished while that thread still works.
 
 Loose Ends gets the list by asking the `claude` program on your Mac, through a feature that Anthropic marks as internal. An update can break it. If that happens, the app says it can't read cloud sessions and carries on with the rest.
 
@@ -101,10 +109,10 @@ You don't need all three tools. Any that aren't installed are skipped.
 
 | | |
 |---|---|
-| **Reads** | `~/.claude/projects`, `~/.claude/sessions`, `~/.codex`, `~/.gemini/antigravity`, and the Claude desktop app's session list when you click a session. It never writes to them. |
+| **Reads** | `~/.claude/projects`, `~/.claude/sessions`, `~/.codex`, `~/.gemini/antigravity`, and the Claude desktop app's session list when you click a session. With cloud sessions on, also the session ids in that app's log (`~/Library/Logs/Claude/main.log`), and with **Find Claude Projects** on, the address, title and thread links of the project you have open in that app. It never writes to them. |
 | **Stores** | Session names, folders and event times for the last 4 days, in `~/Library/Application Support/Loose Ends`. |
 | **Never stores** | Your conversations. A waiting question, and what a card says, are held in memory only. |
-| **Sends** | Nothing, unless you turn on cloud sessions. Then it runs your own `claude` program, which asks Anthropic for the list of your cloud sessions, and for each project session you follow, with its own sign-in. Loose Ends never sees that sign-in, and sends no prompt. |
+| **Sends** | Nothing, unless you turn on cloud sessions. Then it runs your own `claude` program, which asks Anthropic for the list of your cloud sessions, and for each project session it finds, with its own sign-in. Loose Ends never sees that sign-in, and sends no prompt. |
 
 One exception to know about: Codex names a session after your first message. If you haven't renamed it, up to 80 characters of its first line are stored as the session's name.
 
