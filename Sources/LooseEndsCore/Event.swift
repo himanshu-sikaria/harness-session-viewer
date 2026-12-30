@@ -20,6 +20,9 @@ public enum EventKind: Codable, Equatable, Sendable {
     case askClosed(id: String)
     case helperStarted(id: String)
     case helperEnded(id: String)
+    /// A command that goes on in the background, also after the turn that started it.
+    case commandStarted(id: String)
+    case commandEnded(id: String)
 }
 
 public struct SessionKey: Hashable, Codable, Sendable {

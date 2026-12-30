@@ -31,6 +31,8 @@ public struct Details: Equatable, Sendable {
     public var project: String?
     /// For a project: the cloud sessions it is made of.
     public var members: Set<String> = []
+    /// For a project: which of these each of its parts is.
+    public var threads: [String] = []
     /// For a session on this Mac: whether it does a project's work, and what the cloud calls it.
     public var inProject = false, cloud: String?
     public init() {}

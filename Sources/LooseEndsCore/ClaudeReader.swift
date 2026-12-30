@@ -32,6 +32,8 @@ public final class ClaudeReader: SessionReader {
         var inProject = false, cloud: String?   // it does a Claude project's work, and what the cloud calls it
         var sought = false   // that name was looked for in the app's records
         var helpers: [String] = []   // what the running ones were asked to do
+        var commands: [String: Date] = [:]   // left running in the background, and since when
+        var servers: Set<String> = []   // tool calls that start something meant to go on running
         var details: Details {
             var all = Details()
             all.step = list.first { $0.status == "in_progress" }?.name; all.next = list.first { $0.status == "pending" }?.name
@@ -83,7 +85,7 @@ public final class ClaudeReader: SessionReader {
                 readHelpers(of: folder, since: since, cursors: cursors, now: now, into: &batch)
             }
         }
-        addLiveness(to: &batch)
+        addLiveness(to: &batch, now: now)
         return batch
     }
 
@@ -97,7 +99,7 @@ public final class ClaudeReader: SessionReader {
         guard !read.rows.isEmpty else { return }
 
         var known = memory[id] ?? Memory()
-        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil; known.tasks = [:]; known.made = 0; known.plan = []; known.latest = nil; known.recap = nil }
+        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil; known.tasks = [:]; known.made = 0; known.plan = []; known.latest = nil; known.recap = nil; known.commands = [:]; known.servers = [] }
         var events: [SessionEvent] = []
         var asked: [Asked] = []
         for row in read.rows {
@@ -105,6 +107,7 @@ public final class ClaudeReader: SessionReader {
             known.custom = row["customTitle"] as? String ?? known.custom
             known.agent = row["agentName"] as? String ?? known.agent
             known.ai = row["aiTitle"] as? String ?? known.ai
+            if let ended = row["ended"] as? String, known.commands.removeValue(forKey: ended) != nil, let at = time(row) { events.append(Self.commandEnded(ended, key, at)) }
             guard let type = row["type"] as? String, ["user", "assistant", "attachment"].contains(type),
                   row["isSidechain"] as? Bool != true, let at = time(row), let uuid = row["uuid"] as? String else { continue }
             known.folder = row["cwd"] as? String ?? known.folder
@@ -140,18 +143,24 @@ public final class ClaudeReader: SessionReader {
     private static func slim(_ row: [String: Any]) -> [String: Any]? {
         let type = row["type"] as? String
         if type == "attachment" { return typedMidTurn(row) ? row.filter { ["type", "uuid", "timestamp", "sessionId"].contains($0.key) } : nil }
+        if type == "queue-operation" {
+            guard let ended = endedCommand(row["content"] as? String) else { return nil }
+            return row.filter { ["type", "timestamp", "sessionId"].contains($0.key) }.merging(["ended": ended]) { $1 }
+        }
         guard type == "user" || type == "assistant" else {
             return row["customTitle"] != nil || row["agentName"] != nil || row["aiTitle"] != nil
                 ? row.filter { ["customTitle", "agentName", "aiTitle", "sessionId"].contains($0.key) } : nil
         }
-        var row = row
-        row["toolUseResult"] = nil
+        var row = row; let all = row["toolUseResult"]
+        row["toolUseResult"] = nil; row["command"] = (all as? [String: Any])?["backgroundTaskId"]
         guard var message = row["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return row }
         message["content"] = blocks.compactMap { block -> [String: Any]? in
             var block = block
             switch block["type"] as? String {
             case "tool_result": block["content"] = nil
-            case "tool_use": if !Self.reads(block["name"] as? String ?? "") { block["input"] = (block["input"] as? [String: Any])?.filter { Self.telling.contains($0.key) } }
+            case "tool_use":
+                if block["name"] as? String == "Bash" { block["serves"] = serves((block["input"] as? [String: Any])?["command"] as? String ?? "") }
+                if !Self.reads(block["name"] as? String ?? "") { block["input"] = (block["input"] as? [String: Any])?.filter { Self.telling.contains($0.key) } }
             case "text": break
             default: return nil
             }
@@ -168,7 +177,7 @@ public final class ClaudeReader: SessionReader {
     }
 
     /// What says in a few words what a tool was used for. Not the command, which may hold a password.
-    private static let telling: Set = ["description", "file_path", "notebook_path", "query", "url", "skill", "subject"]
+    private static let telling: Set = ["description", "file_path", "notebook_path", "query", "url", "skill", "subject", "task_id"]
     private static func use(_ name: String, _ input: [String: Any]) -> String? {
         func word(_ key: String) -> String? { (input[key] as? String).flatMap(firstLine) }
         func file() -> String? { (input["file_path"] ?? input["notebook_path"]).flatMap { $0 as? String }.map { URL(fileURLWithPath: $0).lastPathComponent } }
@@ -195,9 +204,11 @@ public final class ClaudeReader: SessionReader {
         let blocks = content as? [[String: Any]] ?? []
         let results = blocks.filter { $0["type"] as? String == "tool_result" }
         if !results.isEmpty {
+            let calls = results.compactMap { $0["tool_use_id"] as? String }, served = calls.contains { known.servers.remove($0) != nil }
+            if let command = row["command"] as? String, !served, let at = time(row) { known.commands[command] = at }
+            let started = (row["command"] as? String).flatMap { served ? nil : EventKind.commandStarted(id: $0) }
             // A result whose call we never saw may answer a question asked before this read began.
-            return results.compactMap { $0["tool_use_id"] as? String }
-                .filter { known.pending.removeValue(forKey: $0) ?? true }.map { .askClosed(id: $0) }
+            return calls.filter { known.pending.removeValue(forKey: $0) ?? true }.map { .askClosed(id: $0) } + (started.map { [$0] } ?? [])
         }
         let text = content as? String ?? blocks.lazy.compactMap { $0["text"] as? String }.first ?? ""
         if text.hasPrefix("[Request interrupted") { return [.turnStopped] }
@@ -220,6 +231,8 @@ public final class ClaudeReader: SessionReader {
             let input = block["input"] as? [String: Any] ?? [:]
             let ask: AskKind? = name == "AskUserQuestion" ? .question : name == "ExitPlanMode" ? .plan : nil
             known.pending[id] = ask != nil
+            if block["serves"] as? Bool == true { known.servers.insert(id) }
+            if name == "TaskStop", let command = input["task_id"] as? String, known.commands.removeValue(forKey: command) != nil { kinds.append(.commandEnded(id: command)) }
             keepCount(name, input, &known)
             known.latest = use(name, input) ?? known.latest
             if let ask {
@@ -294,6 +307,23 @@ public final class ClaudeReader: SessionReader {
         }
     }
 
+    // MARK: Commands left running
+
+    /// Longer than nearly any command takes. One that goes on is more likely a server that doesn't look like one.
+    private static let longest: TimeInterval = 2 * 3600
+
+    /// Something that runs until someone stops it. Waiting for that would mean that the session never looks finished.
+    private static let server = try! NSRegularExpression(pattern: #"\b(serve|server|runserver|uvicorn|gunicorn|vite|nodemon|ngrok|caffeinate)\b|\b(flask|streamlit) run\b|\b(npm|pnpm|yarn|bun)( run)? (dev|start|preview|watch)\b|\bnext (dev|start)\b|--watch\b|\btail -[fF]\b"#, options: .caseInsensitive)
+    private static func serves(_ command: String) -> Bool { server.firstMatch(in: command, range: NSRange(location: 0, length: command.utf16.count)) != nil }
+
+    /// The log says so when one is over: a notice with its number and how it went. Other notices only say that something happened.
+    private static func endedCommand(_ text: String?) -> String? {
+        guard let text, text.hasPrefix("<task-notification>"), text.contains("<status>"),
+              let from = text.range(of: "<task-id>"), let to = text.range(of: "</task-id>", range: from.upperBound..<text.endIndex) else { return nil }
+        return String(text[from.upperBound..<to.lowerBound])
+    }
+    private static func commandEnded(_ id: String, _ key: SessionKey, _ at: Date) -> SessionEvent { SessionEvent(key: key, at: at, kind: .commandEnded(id: id), source: "command \(id)#end") }
+
     // MARK: Helpers
 
     /// A helper's cursor is 0 while it runs, and its file's size once it has ended.
@@ -367,9 +397,9 @@ public final class ClaudeReader: SessionReader {
     /// What `waitingFor` says when the agent can't go on without your permission. "dialog open" can be any menu you opened yourself.
     private static let prompts: Set = ["permission prompt", "sandbox request", "worker request"]
 
-    private func addLiveness(to batch: inout Batch) {
+    private func addLiveness(to batch: inout Batch, now: Date) {
         guard let entries = try? FileManager.default.contentsOfDirectory(at: live, includingPropertiesForKeys: nil) else { return }
-        var status: [String: (idle: Bool, prompts: Bool, updated: Date)] = [:]
+        var status: [String: (idle: Bool, prompts: Bool, updated: Date, began: Date)] = [:]
         for entry in entries where entry.pathExtension == "json" {
             guard let data = try? Data(contentsOf: entry), let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = fields["sessionId"] as? String, let pid = fields["pid"] as? Int32, let began = startedAt(pid) else { continue }
@@ -379,7 +409,7 @@ public final class ClaudeReader: SessionReader {
             if let written, began > written.addingTimeInterval(2) { continue }
             let updated = written ?? .distantPast
             let prompts = fields["status"] as? String == "waiting" && Self.prompts.contains(fields["waitingFor"] as? String ?? "")
-            status[id] = (fields["status"] as? String == "idle", prompts, updated)
+            status[id] = (fields["status"] as? String == "idle", prompts, updated, began)
         }
         for (id, known) in memory where !known.scripted {
             guard let last = known.lastRow else { continue }
@@ -388,8 +418,15 @@ public final class ClaudeReader: SessionReader {
                 if memory[id]!.cloud == nil, !known.sought { memory[id]!.sought = true; memory[id]!.cloud = recorded(id) }
                 if batch.details[key] != nil || memory[id]!.cloud != known.cloud || known.cloud != nil { batch.details[key] = memory[id]!.details }
             }
+            for (command, start) in known.commands {
+                // The process that started it is gone, and a new one goes on with the session.
+                let left = status[id].map { $0.began > start } ?? false
+                guard left || now.timeIntervalSince(start) > Self.longest else { continue }
+                memory[id]!.commands[command] = nil
+                batch.events.append(Self.commandEnded(command, key, left ? max(last, start) : start.addingTimeInterval(Self.longest)))
+            }
             if let now = status[id] {
-                batch.alive[key] = known.helping || !(now.idle && now.updated >= last)
+                batch.alive[key] = known.helping || !memory[id]!.commands.isEmpty || !(now.idle && now.updated >= last)
                 memory[id]?.closedAt = nil
                 // A question has a dialog of its own, which the log already told us about. On the first look, a prompt
                 // from before the app started may have been answered since, so that is said either way.

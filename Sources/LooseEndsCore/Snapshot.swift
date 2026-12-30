@@ -62,7 +62,9 @@ public struct Row: Codable, Sendable {
 public struct SessionInput {
     let info: SessionInfo
     var events: [SessionEvent]
-    let notNow: [Date], alive: Bool?, question: String?
+    let notNow: [Date]
+    var alive: Bool?
+    let question: String?
     /// When you took it off the list.
     var closed: Date? = nil
     var progress: TaskCount? = nil
@@ -87,7 +89,7 @@ func makeSnapshot(_ inputs: [SessionInput], problems: [Tool: String], now: Date)
         if let closed = input.closed, line.state == .closed, line.since <= closed { hidden += 1; continue }
         count[line.state, default: 0] += 1
         let running = line.state == .working ? line.helpers.filter { $0.end == nil }.count : 0
-        let place = line.state == .working ? place(line.steps.filter { $0.at >= line.since }, now: now) : nil
+        let place = line.onCommand ? .run : line.state == .working ? place(line.steps.filter { $0.at >= line.since }, now: now) : nil
         let progress = line.state == .working || line.state == .needsYou ? left(input.progress) : nil
         let question = line.state == .needsYou ? words(line.spans.last?.ask, input.question) : nil
         rows.append(Row(tool: input.info.key.tool, toolName: input.info.key.tool.name, id: input.info.key.id, title: input.info.title,

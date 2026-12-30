@@ -141,6 +141,8 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(status(session("a", (1, .turnStarted(byUser: true)), (0.5, .step(.edit)), (0.4, .helperStarted(id: "1")))), "Changing a file, with 1 helper")
         XCTAssertEqual(status(session("a", (3, .turnStarted(byUser: true)), (2, .helperStarted(id: "1")), (1, .turnEnded(asks: nil)))), "1 helper still working")
         XCTAssertEqual(status(session("a", (3, .turnStarted(byUser: true)), (2, .helperStarted(id: "1")), (2, .helperStarted(id: "2")), (1, .turnEnded(asks: nil)))), "2 helpers still working")
+        let left = session("a", (3, .turnStarted(byUser: true)), (2, .commandStarted(id: "c")), (1.5, .step(.app)), (1, .turnEnded(asks: nil)))
+        XCTAssertEqual(status(left), "Running a command"); XCTAssertEqual(make([left]).sessions[0].place, .run, "and stands where commands are run")
         let phrases: [StepKind: String] = [.run: "Running a command", .read: "Reading a file", .edit: "Changing a file", .app: "Using an app"]
         for (kind, phrase) in phrases { XCTAssertEqual(status(session("a", (1, .turnStarted(byUser: true)), (0.5, .step(kind)))), phrase) }
     }

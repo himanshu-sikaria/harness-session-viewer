@@ -91,6 +91,32 @@ final class CollectorTests: XCTestCase {
         collector.stop()
     }
 
+    /// The cloud only knows about turns. A recording that a thread left running here is still the project's work.
+    func testAProjectWorksWhileACommandItStartedOnThisMacRuns() throws {
+        let mac = StubReader(.claude), cloud = StubReader(.cloud), now = Date(), project = SessionKey(tool: .cloud, id: "chan_1")
+        func at(_ key: SessionKey, _ seconds: Double, _ kind: EventKind) -> SessionEvent { SessionEvent(key: key, at: now.addingTimeInterval(-seconds), kind: kind, source: "\(key.id) \(seconds)") }
+        let one = SessionKey(tool: .claude, id: "one"), two = SessionKey(tool: .claude, id: "two"); var here = Batch()
+        for (key, name) in [(one, "session_1"), (two, "session_2")] {
+            here.sessions.append(SessionInfo(key: key, title: "explore", folder: "/tmp/explore", inTerminal: false))
+            var details = Details(); details.inProject = true; details.cloud = name; details.latest = key.id; here.details[key] = details
+        }
+        here.events = [at(one, 300, .turnStarted(byUser: false)), at(one, 290, .commandStarted(id: "c")), at(two, 200, .step(.edit))]
+        here.alive = [one: true, two: false]; mac.result = .success(here)
+        var there = Batch(); there.present = [project]; there.sessions = [SessionInfo(key: project, title: "Garden", folder: "Claude project", inTerminal: false)]
+        there.events = [at(project, 310, .turnStarted(byUser: false)), at(project, 180, .turnEnded(asks: nil))]; there.alive[project] = false; there.endings[project] = .toReview
+        var whole = Details(); whole.project = "chan_1"; whole.members = ["session_1", "session_2"]; whole.threads = ["session_2", "session_1"]
+        whole.parts = [Line(name: "Thread", text: "Cut", note: "ready for review"), Line(name: "Thread", text: "Film", note: "ready for review")]; there.details[project] = whole
+        cloud.result = .success(there)
+        func row() throws -> Row {
+            let collector = Collector(readers: [mac, cloud], store: try Store(url: file)); run(collector) { mac.reads.count >= 2 && cloud.reads.count >= 2 }; collector.stop()
+            let rows = try collector.snapshot().sessions; XCTAssertEqual(rows.map(\.title), ["Garden"]); return rows[0]
+        }
+        let busy = try row(); XCTAssertEqual(busy.state, .working); XCTAssertEqual(busy.status, "Running a command")
+        XCTAssertEqual(busy.lines, [Line(name: "Latest", text: "one"), Line(name: "Thread", text: "Film", note: "working"), Line(name: "Thread", text: "Cut", note: "ready for review")])
+        here.events.append(at(one, 60, .commandEnded(id: "c"))); here.alive[one] = false; mac.result = .success(here)
+        let done = try row(); XCTAssertEqual(done.state, .yourTurn); XCTAssertEqual(done.status, "Finished 1 min ago, ready for review")
+    }
+
     func testAProjectsWorkThatNobodyClaimsShowsAfterAWhile() throws {
         let mac = StubReader(.claude), cloud = StubReader(.cloud); var here = batch(.claude), details = Details(); details.inProject = true
         here.details[SessionKey(tool: .claude, id: "s")] = details; mac.result = .success(here)

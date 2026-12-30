@@ -16,7 +16,7 @@ Swift reads the files and owns the windows. The views are plain web pages (no fr
      List   Rooms   Threads   Ledge   Menu bar
 ```
 
-1. **Readers** turn each tool's files into the same few events: turn started, step, helper started or ended, question opened, turn ended. They remember their place in each file and read only what is new. The cloud has no files, so its reader compares the list of sessions now with the one before.
+1. **Readers** turn each tool's files into the same few events: turn started, step, helper or background command started or ended, question opened, turn ended. They remember their place in each file and read only what is new. The cloud has no files, so its reader compares the list of sessions now with the one before.
 2. **The collector** watches the folders, runs the readers and fills the store. If one tool can't be read, the others carry on.
 3. **The snapshot** is the only thing a view gets. No view knows which tool's files an event came from.
 
@@ -26,7 +26,7 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 
 | State | When | Shown as |
 |---|---|---|
-| Working | A turn is running, or helpers it started still are | Tight thread, character at work |
+| Working | A turn is running, or helpers or commands it started still are | Tight thread, character at work |
 | **Needs you** | A question, plan approval or permission prompt is open, or the turn ended with a question | Red, loose thread, red laptop with a question mark |
 | Your turn | The turn finished without a question | Pale thread, lights out |
 
@@ -58,7 +58,7 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 
 ## Known gaps
 
-- A command left running in the background doesn't count as work, because a development server would then never look finished.
+- A command that Claude Code left running in the background counts as work until it ends, for two hours at most. One that looks like a server or a watcher (`npm run dev`, `http.server`, `--watch`) doesn't, because the session would then never look finished. This is only known for work on this Mac, not in the cloud.
 - A session that dies in the middle of a turn can show as working for a while: up to 30 minutes for Codex, 2 hours for Antigravity.
 - Sessions in a terminal bring the terminal forward, not the exact tab. Antigravity comes forward without opening the conversation.
 - A permission prompt in the Claude desktop app, Codex or Antigravity may not be noticed.

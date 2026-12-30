@@ -361,6 +361,7 @@ final class CloudReaderTests: XCTestCase {
         XCTAssertEqual(busy?.state, .working, "one of its threads still works")
         XCTAssertEqual(batch.details[first]?.project, "chan_0137EWfXHPPeDwCqkCAyqKNk", "a click opens the project")
         XCTAssertEqual(batch.details[first]?.parts.map(\.text), ["Order wood", "Compare paints"])
+        XCTAssertEqual(batch.details[first]?.threads.count, 2); XCTAssertTrue(batch.details[first]!.members.isSuperset(of: batch.details[first]!.threads))
         let (_, red) = try see(6, thread("t", "Compare paints", last: 5, status: "running", ending: nil), thread("u", "Order wood", last: 4, ending: "need_input", asks: "Oak or pine?"))
         XCTAssertEqual(red?.state, .needsYou, "nobody known to answer it but you"); XCTAssertEqual(red?.question, "Oak or pine?")
         let (_, done) = try see(12, thread("t", "Compare paints", last: 8), thread("u", "Order wood", last: 11))
@@ -390,7 +391,11 @@ final class CloudReaderTests: XCTestCase {
         XCTAssertEqual(reader.followed, ["session_t"]); XCTAssertEqual(log.kept, [["session_t"]], "so it can be kept for the next start")
         try look(1, row("idle", last: -3)); XCTAssertEqual(list.also.last, ["session_t"], "the others were asked about once")
         log.name("session_other", "session_lead"); list.known["session_lead"] = chat(last: 0)
-        XCTAssertEqual(names(try look(2, row("idle", last: -3))), ["Example | ", "Garden \"Shed\" 1/2 | Claude project"]); XCTAssertEqual(list.also.last, ["session_t", "session_lead"])
+        var seen = try look(2, row("idle", last: -3)), tries = 0   // the log may have been looked through a moment before, which is news too, but not yet the look itself
+        while list.also.last?.contains("session_lead") != true || names(seen).last?.hasPrefix("Garden") != true, tries < 100 {
+            tries += 1; Thread.sleep(forTimeInterval: 0.02); seen = try reader.read(since: .distantPast, cursors: [:], now: at(2))
+        }
+        XCTAssertEqual(names(seen), ["Example | ", "Garden \"Shed\" 1/2 | Claude project"]); XCTAssertEqual(list.also.last, ["session_t", "session_lead"])
     }
 
     func testAProjectIsLookedUpAsSoonAsTheLogNamesIt() throws {

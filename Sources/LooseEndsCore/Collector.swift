@@ -102,13 +102,12 @@ public final class Collector: @unchecked Sendable {
         let closed = try store.closed(), (present, endings) = lock.withLock { (_present, _endings) }
         let shown = try store.sessions().filter { !hidden.contains($0.key.tool) && present[$0.key.tool]?.contains($0.key) != false }
         // What a project does on this Mac shows on the project. It gets no character of its own, not even until the cloud has told whose it is.
-        var here: [SessionKey: SessionKey] = [:], hides: Set<SessionKey> = []
+        var here: [SessionKey: [SessionKey]] = [:], hides: Set<SessionKey> = []
         for info in shown where info.key.tool == .claude {
             guard let details = details(for: info.key), details.cloud != nil || details.inProject else { continue }
             if let name = details.cloud, let project = shown.first(where: { $0.key.tool == .cloud && self.details(for: $0.key)?.members.contains(name) == true }) {
                 hides.insert(info.key)
-                let last = { (key: SessionKey) in events[key]?.last?.at ?? .distantPast }
-                if here[project.key].map({ last($0) < last(info.key) }) ?? true { here[project.key] = info.key }   // the one that did something last
+                here[project.key, default: []].append(info.key)
             } else if details.inProject, readers.contains(where: { $0.tool == .cloud }), !hidden.contains(.cloud), problems[.cloud] == nil,
                       now.timeIntervalSince(max(began, events[info.key]?.first?.at ?? began)) < Self.unclaimed { hides.insert(info.key) }
         }
@@ -122,18 +121,38 @@ public final class Collector: @unchecked Sendable {
         let inputs = try shown.filter { !hides.contains($0.key) }.map { info in
             var input = SessionInput(info: info, events: events[info.key] ?? [], notNow: try store.notNow(info.key),
                                      alive: alive(for: info.key), question: question(for: info.key), closed: shut(info.key), progress: progress(for: info.key), ending: endings[info.key], details: details(for: info.key))
-            if let key = here[info.key], alive(for: key) == true, input.alive == true {
-                // The cloud says how the project is doing, and this Mac's own log what it is at.
-                input.events += (events[key] ?? []).filter { if case .step = $0.kind { true } else { false } }
-                input.progress = progress(for: key)
+            // The cloud says how the project is doing, and this Mac's own logs what it is at. The cloud knows only of turns, not of what one left running.
+            let mine = here[info.key] ?? [], busy = mine.filter { alive(for: $0) == true }
+            for key in mine { input.events += Self.work(events[key] ?? [], alive: busy.contains(key)) }
+            if let key = busy.max(by: { events[$0]?.last?.at ?? .distantPast < events[$1]?.last?.at ?? .distantPast }) {   // the one that did something last
+                input.alive = true; input.progress = progress(for: key)
                 if let more = details(for: key), var all = input.details {
                     all.step = more.step; all.next = more.next; all.latest = more.latest ?? all.latest; all.model = more.model ?? all.model
+                    for name in busy.compactMap({ details(for: $0)?.cloud }) {
+                        guard let i = all.threads.firstIndex(of: name), all.parts.indices.contains(i) else { continue }
+                        let part = all.parts.remove(at: i); all.threads.remove(at: i)
+                        all.parts.insert(Line(name: part.name, text: part.text, note: "working"), at: 0); all.threads.insert(name, at: 0)
+                    }
                     input.details = all
                 }
             }
             return input
         }
         return makeSnapshot(inputs, problems: problems, now: now)
+    }
+
+    /// What a session on this Mac did, without its questions and endings: those are for the project to say.
+    private static func work(_ events: [SessionEvent], alive: Bool) -> [SessionEvent] {
+        let ended = Set(events.compactMap { event -> String? in
+            switch event.kind { case .helperEnded(let id), .commandEnded(let id): id; default: nil }
+        })
+        return events.filter {
+            switch $0.kind {
+            case .step, .turnStarted(byUser: false), .helperEnded, .commandEnded: true
+            case .helperStarted(let id), .commandStarted(let id): alive || ended.contains(id)   // nothing goes on in one that has stopped
+            default: false
+            }
+        }
     }
 
     public func notNow(_ key: SessionKey) {

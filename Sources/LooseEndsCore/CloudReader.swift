@@ -279,6 +279,7 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
         details.project = projectID(id); details.members = Set(rows.filter { $0.project == id }.map(\.id))
         func rank(_ thread: CloudSession) -> Int { thread.status == "requires_action" ? 0 : Self.busy(thread) ? 1 : Self.asks(thread) ? 2 : 3 }
         let threads = rows.filter { $0.project == id && !$0.leads }.sorted { (rank($0), $1.last, $0.id) < (rank($1), $0.last, $1.id) }
+        details.threads = threads.map(\.id)
         details.parts = threads.map { Line(name: "Thread", text: Self.name($0), note: Self.state($0, now)) }
         return details
     }

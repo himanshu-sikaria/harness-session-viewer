@@ -27,8 +27,8 @@ public struct Timeline: Equatable, Sendable {
     public let helpers: [Helper]
     public let state: State
     public let since: Date
-    /// Its own turn is over, but helpers it started are still at work.
-    public let onHelpers: Bool
+    /// Its own turn is over, but helpers it started are still at work, or if there are none, a command.
+    public let onHelpers: Bool, onCommand: Bool
 }
 
 private let closesAfter: TimeInterval = 12 * 3600
@@ -90,14 +90,15 @@ public func timeline(_ events: [SessionEvent], notNow: [Date], alive: Bool?, now
     build.settle(alive: alive, now: now)
     return Timeline(spans: build.spans, steps: build.steps, helpers: build.helpers,
                     state: build.spans.last?.state ?? .closed, since: build.spans.last?.start ?? now,
-                    onHelpers: build.held && build.spans.last?.state == .working)
+                    onHelpers: build.held && build.helpersRunning && build.spans.last?.state == .working,
+                    onCommand: build.held && !build.helpersRunning && build.spans.last?.state == .working)
 }
 
 private struct Builder {
     var spans: [Span] = []
     var steps: [Step] = []
     var helpers: [Helper] = []
-    /// The turn has ended while helpers still run, so the session is working until the last one ends.
+    /// The turn has ended while helpers or commands still run, so the session is working until the last one ends.
     private(set) var held = false
     private var dialogs = Set<String>()
     private var lastActivity: Date?
@@ -108,7 +109,9 @@ private struct Builder {
         return spans.last?.ask == .endedWithQuestion || spans.last?.ask == .box
     }
     private var running = 0
-    private var helpersRunning: Bool { running > 0 }
+    var helpersRunning: Bool { running > 0 }
+    private var commands = Set<String>()
+    private var underWay: Bool { helpersRunning || !commands.isEmpty }
 
     mutating func apply(_ kind: EventKind?, at: Date) {
         closeIfForgotten(by: at)
@@ -117,7 +120,7 @@ private struct Builder {
             return
         }
         switch kind {
-        case .helperStarted, .helperEnded: break
+        case .helperStarted, .helperEnded, .commandStarted, .commandEnded: break
         case .askClosed(let id) where !dialogs.contains(id): break   // nothing was open, so nothing changes
         default: held = false
         }
@@ -136,7 +139,7 @@ private struct Builder {
             dialogs.removeAll()
             if let ask { enter(.needsYou, at, ask: ask) }
             else if !askedAtEnd, state != .yourTurn {
-                held = helpersRunning
+                held = underWay
                 if !held { enter(.yourTurn, at) } else if state != .working { enter(.working, at) }
             }
         case .turnStopped:
@@ -152,7 +155,7 @@ private struct Builder {
             if state == .working { enter(.yourTurn, at) }
         case .closed:
             dialogs.removeAll()
-            endHelpers(at)
+            endAll(at)
             if state != .closed { enter(.closed, at) }
         case .helperStarted(let id):
             let taken = Set(helpers.filter { $0.end == nil }.map(\.slot))
@@ -160,7 +163,11 @@ private struct Builder {
             running += 1
         case .helperEnded(let id):
             if let i = helpers.lastIndex(where: { $0.id == id && $0.end == nil }) { endHelper(i, at) }
-            if held, !helpersRunning { held = false; enter(.yourTurn, at) }
+            if held, !underWay { held = false; enter(.yourTurn, at) }
+        case .commandStarted(let id): commands.insert(id)
+        case .commandEnded(let id):
+            commands.remove(id)
+            if held, !underWay { held = false; enter(.yourTurn, at) }
         }
         lastActivity = at
     }
@@ -169,7 +176,7 @@ private struct Builder {
     mutating func settle(alive: Bool?, now: Date) {
         if state == .working, let last = lastActivity {
             switch alive {
-            case false?: endHelpers(last); enter(.yourTurn, last)
+            case false?: endAll(last); enter(.yourTurn, last)
             case nil: stopIfQuiet(by: now)
             case true?: break
             }
@@ -202,7 +209,8 @@ private struct Builder {
         helpers[i] = Helper(id: helpers[i].id, start: helpers[i].start, end: at, slot: helpers[i].slot)
     }
 
-    private mutating func endHelpers(_ at: Date) {
+    private mutating func endAll(_ at: Date) {
+        commands.removeAll()
         if helpersRunning { for i in helpers.indices where helpers[i].end == nil { endHelper(i, at) } }
     }
 }

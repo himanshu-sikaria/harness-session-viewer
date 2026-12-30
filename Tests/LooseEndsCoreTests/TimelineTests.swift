@@ -153,6 +153,22 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(run(handedOver, alive: false, now: 4).state, .yourTurn)
     }
 
+    // MARK: A command left running when the turn ends
+
+    private let recording: [(Double, EventKind)] = [(0, .turnStarted(byUser: true)), (1, .step(.run)), (1, .commandStarted(id: "c")), (3, .turnEnded(asks: nil))]
+    func testStillWorkingUntilTheCommandEnds() {
+        let line = run(recording, now: 100); XCTAssertEqual(line.state, .working); XCTAssertEqual(line.since, t(0))
+        let done = run(recording + [(7, .commandEnded(id: "c"))], now: 8); XCTAssertEqual(done.state, .yourTurn); XCTAssertEqual(done.since, t(7))
+        XCTAssertEqual(run(recording + [(7, .commandEnded(id: "c")), (7, .turnStarted(byUser: false))], now: 8).state, .working, "it goes on with what came out")
+        let both = recording + [(2, .helperStarted(id: "h")), (5, .helperEnded(id: "h"))]
+        XCTAssertEqual(run(both.sorted { $0.0 < $1.0 }, now: 6).state, .working, "the helper is done, the command isn't")
+    }
+    func testACommandHoldsNothingUpThatIsYours() {
+        XCTAssertEqual(run(Array(recording.dropLast()) + [(3, .turnEnded(asks: .box))], now: 4).state, .needsYou)
+        XCTAssertEqual(run(Array(recording.dropLast()) + [(3, .turnStopped)], now: 4).state, .yourTurn)
+        XCTAssertEqual(run(recording, alive: false, now: 4).state, .yourTurn, "its process is gone, and the command with it")
+    }
+
     func testHelperSlotsDoNotCollide() {
         let r = run([(0, .turnStarted(byUser: true)),
                      (1, .helperStarted(id: "a")), (2, .helperStarted(id: "b")),

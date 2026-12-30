@@ -470,6 +470,68 @@ final class ClaudeReaderTests: XCTestCase {
         XCTAssertEqual(try read().alive[key], false, "its process is gone, and its helpers with it")
     }
 
+    // MARK: Commands left running
+
+    private func background(_ minute: Double, _ command: String = "./record.sh --token Secret", task: String = "b1", input: [String: Any] = ["run_in_background": true]) {
+        tool(minute, "Bash", id: "call-\(task)", input: input.merging(["command": command, "description": "Record the demo"]) { $1 })
+        add("user", minute, content: [["type": "tool_result", "tool_use_id": "call-\(task)", "content": "ok"]], ["toolUseResult": ["backgroundTaskId": task, "stdout": "Secret"]])
+    }
+    private func notice(_ minute: Double, task: String = "b1", status: String? = "completed") {
+        let text = "<task-notification>\n<task-id>\(task)</task-id>\n" + (status.map { "<status>\($0)</status>\n" } ?? "") + "<summary>Secret</summary>\n</task-notification>"
+        rows.append(["type": "queue-operation", "operation": "enqueue", "timestamp": stamp(minute), "sessionId": id, "content": text])
+    }
+    private func state(_ now: Double) throws -> State {
+        let batch = try read(now: now); return timeline(batch.events, notNow: [], alive: batch.alive[key], now: t(now)).state
+    }
+
+    func testACommandLeftRunningIsStillWork() throws {
+        user(0); background(1); end(2); try live(status: "idle", updated: 2)
+        XCTAssertEqual(try state(9), .working); XCTAssertEqual(try read(now: 9).alive[key], true)
+        notice(9, status: nil); XCTAssertEqual(try state(9.5), .working, "word of something that happened isn't the end")
+        notice(10, task: "other"); XCTAssertEqual(try state(10.5), .working)
+        notice(11); XCTAssertEqual(try state(12), .yourTurn); let batch = try read(now: 12); XCTAssertEqual(batch.alive[key], false)
+        XCTAssertEqual(batch.events.last?.kind, .commandEnded(id: "b1")); XCTAssertEqual(batch.events.last?.at, t(11))
+        XCTAssertFalse("\(batch)".contains("Secret"))
+    }
+
+    func testItsEndIsNoticedByTheNextRead() throws {
+        user(0); background(1); end(2); try live(status: "idle", updated: 2)
+        let first = try read(now: 5); notice(6); let second = try read(cursors: first.cursors, now: 7)
+        XCTAssertEqual(kinds(second), [.commandEnded(id: "b1")]); XCTAssertEqual(second.alive[key], false)
+    }
+
+    func testACommandThatWasSentToTheBackgroundCountsToo() throws {
+        user(0); background(1, input: [:]); end(2); try live(status: "idle", updated: 2)
+        XCTAssertEqual(try state(9), .working)
+    }
+
+    func testAStoppedCommandIsOver() throws {
+        user(0); background(1); tool(3, "TaskStop", id: "s", input: ["task_id": "b1"]); result(3, id: "s"); end(4); try live(status: "idle", updated: 4)
+        XCTAssertEqual(try state(5), .yourTurn); XCTAssertTrue(kinds(try read(now: 5)).contains(.commandEnded(id: "b1")))
+    }
+
+    /// Those run until someone stops them, so waiting for one would mean that a session never looks finished.
+    func testAServerIsNotWaitedFor() throws {
+        try live(status: "idle", updated: 2)
+        for command in ["npm run dev", "cd site && python3 -m http.server 8000", "yarn start", "npx vite --port 3000", "node server.js", "tail -f app.log", "tsc --watch"] {
+            rows = []; user(0); background(1, command); end(2); XCTAssertEqual(try state(3), .yourTurn, command)
+        }
+        for command in ["npm test", "./build.sh start-page", "python3 render.py", "swift build"] {
+            rows = []; user(0); background(1, command); end(2); XCTAssertEqual(try state(3), .working, command)
+        }
+    }
+
+    func testACommandIsNotWaitedForForever() throws {
+        user(0); background(1); end(2); try live(status: "idle", updated: 2)
+        XCTAssertEqual(try state(120), .working); XCTAssertEqual(try state(122), .yourTurn)
+        XCTAssertEqual(try read(now: 122).events.filter { $0.kind == .commandEnded(id: "b1") }.map(\.at), [t(121)])
+    }
+
+    func testACommandEndsWithTheProcessThatStartedIt() throws {
+        user(0); background(1); end(2); began = t(30); try live(status: "idle", updated: 31)
+        XCTAssertEqual(try state(32), .yourTurn, "it was started again since"); XCTAssertTrue(kinds(try read(now: 32)).contains(.commandEnded(id: "b1")))
+    }
+
     // MARK: Helpers
 
     func testOnlyTheFoldersThatChangedAreRead() throws {
