@@ -34,7 +34,8 @@ export const say = (e, text) => { if (e.textContent !== text) e.textContent = te
 export const statusLine = (r) => r.progress ? r.status + ', ' + r.progress.done + ' of ' + r.progress.total + ' steps done' : r.status
 
 /// The words beside a thread, under a room, or in a card. Session names and questions go in as text, never as HTML.
-export function sessionTag() {
+/// `more`: also what it is on, what it did last, and where. Only for a card you asked for by pointing.
+export function sessionTag({ more = false } = {}) {
   const el = make('div', 'tag'), tool = make('div', 'tool'), dot = make('span', 'dot'), toolName = make('span')
   const h2 = make('h2'), title = make('button', 'title'), status = make('p', 'status'), ask = make('p', 'ask')
   const actions = make('div', 'actions'), answer = make('button', 'answer'), later = make('button', 'later', 'Not now'), close = make('button', 'close', 'Close')
@@ -42,9 +43,16 @@ export function sessionTag() {
   for (const b of [title, answer, later, close]) b.setAttribute('type', 'button')
   title.addEventListener('click', send('open')); answer.addEventListener('click', send('open')); later.addEventListener('click', send('notNow')); close.addEventListener('click', send('close'))
   close.setAttribute('title', 'Take it off the list until something new happens')
-  dot.setAttribute('aria-hidden', 'true'); tool.append(dot, toolName, close); h2.append(title); actions.append(answer, later); el.append(tool, h2, status, ask, actions)
+  dot.setAttribute('aria-hidden', 'true'); tool.append(dot, toolName, close); h2.append(title); actions.append(answer, later); const facts = make('p', 'facts'), told = make('div', 'told'); el.append(tool, h2, status, ask, ...(more ? [told, facts] : []), actions)
+  function tell({ lines = [], facts: where = [] }) {
+    while (told.children.length > lines.length * 3) told.children[told.children.length - 1].remove()
+    while (told.children.length < lines.length * 3) told.append(make('span', ['kind', 'what', 'note'][told.children.length % 3]))
+    lines.forEach((l, i) => [l.name === lines[i - 1]?.name ? '' : l.name, l.text, l.note ?? ''].forEach((t, j) => say(told.children[i * 3 + j], t)))
+    lines.forEach((l, i) => { told.children[i * 3].dataset.of = l.name })
+    told.hidden = !lines.length; facts.hidden = !where.length; say(facts, where.join(', '))
+  }
   return { el, update(r) {
-    row = r; const waits = r.state === 'needsYou'
+    row = r; if (more) tell(r); const waits = r.state === 'needsYou'
     dot.className = r.tool === 'cloud' ? 'dot cloud' : 'dot'; dot.style.background = TOOLS[r.tool].c; say(toolName, r.toolName); say(title, r.title); say(status, statusLine(r))
     title.setAttribute('title', 'Open in ' + r.toolName); el.className = waits ? 'tag waits' : 'tag'
     ask.hidden = !waits || !r.question; say(ask, r.question ?? ''); actions.hidden = !waits; close.hidden = r.state === 'working'

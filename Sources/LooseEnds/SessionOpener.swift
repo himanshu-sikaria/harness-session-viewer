@@ -38,7 +38,7 @@ struct ClaudeSessions {
     }
 }
 
-func opening(for info: SessionInfo, claude: ClaudeSessions) -> Opening {
+func opening(for info: SessionInfo, project: String? = nil, claude: ClaudeSessions) -> Opening {
     // Anything else could add to the link, so such an id only brings the app forward.
     func safe(_ id: String) -> Bool { id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil }
     let id = info.key.id
@@ -53,6 +53,9 @@ func opening(for info: SessionInfo, claude: ClaudeSessions) -> Opening {
         return .app(bundleID: claudeApp)
     case .cloud:
         guard id.hasPrefix("session_"), safe(id) else { return .app(bundleID: claudeApp) }
+        if let project, project.hasPrefix("chan_"), safe(project) {
+            return .link(URL(string: "claude://code/project/\(project)")!, otherwise: URL(string: "https://claude.ai/code/project/\(project)")!)
+        }
         return .link(URL(string: "claude://code/\(id)")!, otherwise: URL(string: "https://claude.ai/code/\(id)")!)
     case .codex:
         if info.inTerminal { return .terminal(pid: nil) }

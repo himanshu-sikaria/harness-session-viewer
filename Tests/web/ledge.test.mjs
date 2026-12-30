@@ -26,6 +26,11 @@ test('questions and titles show only on hover', () => {
   assert.equal(p.sent.filter((m) => m.type === 'hits').at(-1).rects.length, 2, 'the card can be clicked too')
   v.pointer(null); p.run(1000); assert.ok(!seen(root).includes('Secret'))
 })
+test('pointing at someone tells what they are on', () => {
+  const p = page({ now }), root = p.el(), v = mountLedge(root); v.update({ now, sessions: [{ ...s('w', 'working', 2), lines: [{ name: 'Now', text: 'Secret step' }], facts: ['secret-shop'] }] }); v.setVisible(true); p.run(500)
+  const seen = (e) => e.hidden ? '' : (e.children.length ? e.children.map(seen).join(' ') : e._text ?? ''); assert.ok(!seen(root).includes('ecret'))
+  const hit = p.sent.filter((m) => m.type === 'hits').at(-1).rects[0]; v.pointer({ x: hit.x + hit.w / 2, y: hit.y + hit.h / 2 }); assert.ok(seen(root).includes('Secret step') && seen(root).includes('secret-shop'))
+})
 test('a waiting agent shows no words until you point at it', () => {
   const p = page({ now }), root = p.el(), v = mountLedge(root); v.update({ now, sessions: [s('q', 'needsYou', 18)] }); v.setVisible(true); p.run(5000)
   const seen = (e) => e.hidden ? '' : (e.children.length ? e.children.map(seen).join('') : e._text ?? ''); assert.equal(seen(root), '')
@@ -42,7 +47,7 @@ test('a working agent keeps still', () => { assert.equal(settled('working').p.ru
 test('an agent that needs you gives a small hop every few seconds and is still in between', () => {
   const { p, root } = settled('needsYou'), c = root.all('canvas')[0], from = c.ops.length, drawn = p.run(12000) / 2
   assert.ok(drawn >= 5 && drawn <= 8, String(drawn))
-  const ys = [...new Set(c.ops.slice(from).filter((o) => o[0] === 'drawImage').map((o) => o[3]))]; assert.equal(ys.length, 2); assert.equal(Math.abs(ys[0] - ys[1]), 3)
+  const ys = [...new Set(c.ops.slice(from).filter((o) => o[0] === 'drawImage').map((o) => o[3]))]; assert.equal(ys.length, 2); assert.equal(Math.abs(ys[0] - ys[1]), 2)
 })
 test('anyone bounces while you point at them, then stops', () => {
   for (const state of ['working', 'yourTurn']) {
@@ -80,8 +85,8 @@ test('places are kept from last time, and a newcomer keeps clear of them', () =>
   const [x, ...others] = t.xs(); assert.ok(others.every((o) => Math.abs(o - x) > 90), String(t.xs()) + ' ' + corner)
 })
 test('a finished agent has nothing floating over it', () => {
-  const marks = (state) => { const { root } = settled(state), ops = root.all('canvas')[0].ops, wood = 338; return ops.filter((o) => o[0] === 'fillRect' && o[2] < wood - 60).length }
-  assert.equal(marks('yourTurn'), 0); assert.ok(marks('needsYou') > 0, 'the red mark stays')
+  const marks = (state) => { const { root } = settled(state), ops = root.all('canvas')[0].ops, wood = 448; return ops.filter((o) => o[0] === 'fillRect' && o[2] < wood).length }
+  assert.equal(marks('yourTurn'), 0); assert.ok(marks('needsYou') > 0, 'one that waits keeps its desk')
 })
 test('an open card covers nobody, and pointing at a neighbour switches to them', () => {
   const p = page({ now }), root = p.el(), v = mountLedge(root); v.update({ now, sessions: ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => ({ ...s(id, 'working', i + 1), title: 'Title ' + id })) }); v.setVisible(true); p.run(500)
@@ -92,10 +97,24 @@ test('an open card covers nobody, and pointing at a neighbour switches to them',
     assert.ok(card.y >= 0 && card.y + card.h >= one.y - 1, 'and no gap to lose the pointer in')
   }
 })
+test('one that needs you has a red screen, and nothing floats over its head', () => {
+  const boxes = (state) => { const { root } = settled(state), ops = root.all('canvas')[0].ops; let color
+    return ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')).flatMap((o) => { if (o[1] === 'fillStyle') color = o[2]; return o[0] === 'fillRect' ? [{ color, y: o[2], w: o[3], h: o[4] }] : [] }) }
+  const red = (state) => boxes(state).filter((b) => b.color === '#B9553F'), top = Math.min(...boxes('working').map((b) => b.y))
+  assert.deepEqual(red('needsYou'), [{ color: '#B9553F', y: 412, w: 24, h: 14 }]); assert.deepEqual([...red('working'), ...red('yourTurn')], [])
+  assert.equal(Math.min(...boxes('needsYou').map((b) => b.y)), top, 'no higher than the laptop')
+})
+test('characters take little room, and every pixel of them is whole', () => {
+  for (const state of ['working', 'needsYou', 'yourTurn']) {
+    const { p, root } = settled(state), ops = root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')).filter((o) => o[0] === 'fillRect' && o[3] < 1000)
+    const { w, h } = p.sent.filter((m) => m.type === 'hits').at(-1).rects[0]; assert.ok(w <= 56 && h <= 86, w + ' by ' + h)
+    assert.ok(last.every((o) => o.slice(1).every(Number.isInteger)), state); if (state !== 'yourTurn') assert.ok(Math.max(...last.map((o) => o[3])) <= 64, 'the desk too')
+  }
+})
 test('a cloud character has a small cloud on the shelf, whatever it is doing', () => {
   const marks = (tool, state) => { const p = page({ now }), root = p.el(), v = mountLedge(root); v.update({ now, sessions: [{ ...s('a', state, 1), tool }] }); v.setVisible(true); p.run(500)
-    const ops = root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')); return last.filter((o) => o[0] === 'fillRect' && o[2] >= 338 && o[3] <= 4).map((o) => o[2] + o[4]) }
-  for (const state of ['working', 'needsYou', 'yourTurn']) { const cloud = marks('cloud', state); assert.ok(cloud.length > 10, state); assert.ok(Math.max(...cloud) <= 350, 'inside the strip'); assert.equal(marks('claude', state).length, 0) }
+    const ops = root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect')); return last.filter((o) => o[0] === 'fillRect' && o[2] >= 448 && o[3] <= 4).map((o) => o[2] + o[4]) }
+  for (const state of ['working', 'needsYou', 'yourTurn']) { const cloud = marks('cloud', state); assert.ok(cloud.length > 10, state); assert.ok(Math.max(...cloud) <= 460, 'inside the strip'); assert.equal(marks('claude', state).length, 0) }
 })
 test('subagents stay off the strip', () => {
   const ops = settled('working').root.all('canvas')[0].ops, last = ops.slice(ops.findLastIndex((o) => o[0] === 'clearRect'))

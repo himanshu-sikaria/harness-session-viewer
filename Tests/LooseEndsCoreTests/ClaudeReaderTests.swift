@@ -301,6 +301,65 @@ final class ClaudeReaderTests: XCTestCase {
         XCTAssertEqual(try progress(), TaskCount(done: 0, total: 0), "the list is over")
     }
 
+    // MARK: Details for the card
+
+    private func details() throws -> Details? { try read().details[key] }
+
+    func testTheStepItIsOnAndTheNextOne() throws {
+        let name = "mcp__ccd_turn__update_plan"
+        user(0); tool(1, name, input: ["items": [["content": "Look", "status": "in_progress"], ["content": "Write", "status": "pending"], ["content": "Test", "status": "pending"]]])
+        var now = try details(); XCTAssertEqual(now?.step, "Look"); XCTAssertEqual(now?.next, "Write")
+        tool(2, name, input: ["advance": true]); now = try details(); XCTAssertEqual(now?.step, "Write"); XCTAssertEqual(now?.next, "Test")
+        tool(3, "mcp__ccd_turn__wrap_up", input: ["recap": "x"]); now = try details(); XCTAssertNil(now?.step); XCTAssertNil(now?.next)
+    }
+
+    func testStepsFromTheAgentsOwnTaskLists() throws {
+        user(0); for i in 1...11 { tool(1, "TaskCreate", id: "c\(i)", input: ["subject": "Task \(i)"]) }
+        for i in 1...9 { tool(2, "TaskUpdate", input: ["taskId": "\(i)", "status": i == 9 ? "in_progress" : "completed"]) }
+        var now = try details(); XCTAssertEqual(now?.step, "Task 9"); XCTAssertEqual(now?.next, "Task 10", "in order of number, not of letters")
+        tool(3, "TaskUpdate", input: ["taskId": "10", "subject": "Renamed"]); now = try details(); XCTAssertEqual(now?.next, "Renamed")
+        XCTAssertEqual(try progress(), TaskCount(done: 8, total: 11), "a new name changes no count")
+        tool(4, "TodoWrite", input: ["todos": [["content": "One", "status": "in_progress"], ["content": "Two", "status": "pending"]]])
+        now = try details(); XCTAssertEqual(now?.step, "One"); XCTAssertEqual(now?.next, "Two")
+    }
+
+    func testTheLatestThingItDid() throws {
+        user(0)
+        for (name, input, says) in [("Bash", ["command": "secret --token abc", "description": "Run the tests"], "Run the tests"), ("Read", ["file_path": "/tmp/a/Shop.swift"], "Read Shop.swift"),
+                                    ("Edit", ["file_path": "/tmp/a/Shop.swift", "old_string": "x"], "Edit Shop.swift"), ("Write", ["file_path": "/tmp/New.md"], "Write New.md"),
+                                    ("WebSearch", ["query": "paint colors"], "Search the web for paint colors"), ("WebFetch", ["url": "https://example.com/a?b=c"], "Read example.com"),
+                                    ("Agent", ["description": "Check the docs", "prompt": "Secret"], "Start a helper: Check the docs"), ("Skill", ["skill": "example-skill"], "Use the skill example-skill")] {
+            tool(1, name, input: input); XCTAssertEqual(try details()?.latest, says)
+        }
+        tool(2, "Bash", input: ["command": "secret --token abc"]); XCTAssertEqual(try details()?.latest, "Use the skill example-skill", "a command may hold a password, so only its description counts")
+        tool(2, "TaskUpdate", input: ["taskId": "1", "status": "completed"]); XCTAssertEqual(try details()?.latest, "Use the skill example-skill", "its bookkeeping isn't work")
+    }
+
+    func testAtTheEndItsLastWordsCount() throws {
+        user(0); tool(1, "Bash", input: ["description": "Run the tests"]); end(2, "**All pass.**\n\nDetails follow."); XCTAssertEqual(try details()?.latest, "All pass.")
+        user(3); XCTAssertNil(try details()?.latest, "a new turn starts afresh")
+        tool(4, "mcp__ccd_turn__wrap_up", input: ["recap": "The shop works. Nothing is saved yet.", "ask": "Save it?"]); end(5, "# Long answer")
+        XCTAssertEqual(try details()?.latest, "The shop works. Nothing is saved yet.")
+    }
+
+    func testBranchAndModel() throws {
+        user(0); add("assistant", 1, content: [["type": "text", "text": "Hm"]], message: ["model": "claude-opus-5-6"], ["gitBranch": "shop"])
+        add("assistant", 2, content: [["type": "text", "text": "Hm"]], message: ["model": "<synthetic>"], ["gitBranch": "shop"])
+        XCTAssertEqual(try details()?.model, "Opus 5.6"); XCTAssertEqual(try details()?.branch, "shop")
+    }
+
+    func testRunningHelpersAreNamed() throws {
+        user(0); let nested = folder.appendingPathComponent("\(id)/subagents")
+        for (name, meta) in [("a", #"{"finished":true,"description":"Gone"}"#), ("b", #"{"finished":false,"description":"Check the docs"}"#)] {
+            let file = nested.appendingPathComponent("agent-\(name).jsonl")
+            try save([["type": "assistant", "timestamp": stamp(1), "isSidechain": true]], to: file); try Data(meta.utf8).write(to: nested.appendingPathComponent("agent-\(name).meta.json"))
+            try FileManager.default.setAttributes([.modificationDate: t(5)], ofItemAtPath: file.path)
+        }
+        let first = try read(now: 6); XCTAssertEqual(first.details[key]?.parts, [Line(name: "Helper", text: "Check the docs")])
+        try Data(#"{"finished":true,"description":"Check the docs"}"#.utf8).write(to: nested.appendingPathComponent("agent-b.meta.json"))
+        XCTAssertEqual(try read(cursors: first.cursors, now: 7).details[key]?.parts, [], "gone once it is done, though the session's own log is the same")
+    }
+
     /// The question may have been asked before the part of the log being read.
     func testAnswerToAnOlderQuestionStillClosesIt() throws {
         result(5, id: "long-ago")

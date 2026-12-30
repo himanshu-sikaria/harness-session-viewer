@@ -74,7 +74,14 @@ final class CodexReaderTests: XCTestCase {
         try save()
         let batch = try read()
         XCTAssertEqual(batch.progress[key], TaskCount(done: 1, total: 2))
+        XCTAssertEqual(batch.details[key]?.step, "b"); XCTAssertNil(batch.details[key]?.next)
         XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true)])
+    }
+
+    func testItsLastWordsCountUntilTheNextTurn() throws {
+        try thread(); start(0); end(3, "**Cleaned up.**\nMore"); try save()
+        let batch = try read(); XCTAssertEqual(batch.details[key]?.latest, "Cleaned up.")
+        start(0); end(3, "Cleaned up."); start(5, "2"); try save(); XCTAssertNil(try read().details[key]?.latest)
     }
 
     func testFinalQuestion() throws {

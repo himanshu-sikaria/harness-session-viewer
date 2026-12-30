@@ -61,6 +61,14 @@ final class CollectorTests: XCTestCase {
         XCTAssertEqual(collector.alive(for: SessionKey(tool: .claude, id: "s")), true)
     }
 
+    func testSaysHowToSignInAgain() throws {
+        let cloud = StubReader(.cloud); cloud.result = .failure(SignedOut())
+        let collector = Collector(readers: [cloud], store: try Store(url: file))
+        run(collector) { !collector.problems.isEmpty }
+        collector.stop()
+        XCTAssertEqual(collector.problems, [.cloud: "Claude Code is signed out, so cloud sessions can't be read. To sign in, run claude auth login in Terminal"])
+    }
+
     func testAToolThatIsNotInstalledIsNoProblem() throws {
         let missing = StubReader(.codex, roots: [folder.appendingPathComponent("not-here")]), broken = StubReader(.antigravity, roots: [folder])
         missing.result = .failure(CocoaError(.fileNoSuchFile)); broken.result = .failure(CocoaError(.fileNoSuchFile))
@@ -137,13 +145,17 @@ final class CollectorTests: XCTestCase {
         collector.stop()
     }
 
-    func testQuestionsNeverReachTheStore() throws {
+    func testQuestionsAndDetailsNeverReachTheStore() throws {
         let reader = StubReader(.claude)
-        reader.result = .success(batch(.claude, question: "Zebra crossing?"))
+        var one = batch(.claude, question: "Zebra crossing?"), details = Details()
+        details.latest = "Zebra painted"; details.step = "Zebra step"; details.parts = [Line(name: "Helper", text: "Zebra helper")]; one.details[SessionKey(tool: .claude, id: "s")] = details
+        reader.result = .success(one)
         let collector = Collector(readers: [reader], store: try Store(url: file))
         run(collector) { reader.reads.count >= 2 }
         collector.stop()
         XCTAssertEqual(collector.question(for: SessionKey(tool: .claude, id: "s")), "Zebra crossing?")
+        XCTAssertEqual(collector.details(for: SessionKey(tool: .claude, id: "s")), details)
+        XCTAssertEqual(try Collector(readers: [reader], store: Store(url: file)).snapshot().sessions.first?.lines, [], "a new start knows none of it")
         for name in try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) {
             let data = try Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent(name))
             XCTAssertNil(data.range(of: Data("Zebra".utf8)), name)
@@ -182,6 +194,26 @@ final class CollectorTests: XCTestCase {
         let again = StubReader(.cloud); again.result = .success(gone)
         let later = Collector(readers: [again], store: try Store(url: file)); run(later) { again.reads.count >= 3 }; later.stop()
         XCTAssertEqual(try later.snapshot().sessions.count, 0)
+    }
+
+    /// Until the first look comes back, the reader has nothing to say.
+    func testWhatWasGoneStaysAwayWhileTheNextStartIsStillLooking() throws {
+        let thread = SessionKey(tool: .cloud, id: "s"), chat = SessionKey(tool: .cloud, id: "chat"), new = SessionKey(tool: .cloud, id: "new")
+        func batch(_ keys: [SessionKey], present: Set<SessionKey>?) -> Batch {
+            var all = Batch(); all.present = present
+            for key in keys { all.sessions.append(SessionInfo(key: key, title: key.id, folder: "", inTerminal: false)); all.events.append(SessionEvent(key: key, at: Date().addingTimeInterval(-60), kind: .turnEnded(asks: nil), source: "e")) }
+            return all
+        }
+        func start(_ result: Batch) throws -> [String] {
+            let reader = StubReader(.cloud); reader.result = .success(result)
+            let collector = Collector(readers: [reader], store: try Store(url: file)); run(collector) { reader.reads.count >= 3 }; collector.stop()
+            return try collector.snapshot().sessions.map(\.id).sorted()
+        }
+        XCTAssertEqual(try start(batch([thread, chat], present: nil)), ["chat", "s"], "nothing is known to be gone")
+        XCTAssertEqual(try start(batch([chat], present: [chat])), ["chat"])
+        XCTAssertEqual(try start(Batch()), ["chat"], "the next start, before it has looked")
+        XCTAssertEqual(try start(batch([new], present: nil)), ["chat", "new"], "a list cut short still brings what is on it")
+        XCTAssertEqual(try start(batch([], present: [])), []); XCTAssertEqual(try start(Batch()), [])
     }
 
     func testNotNowTurnsRedOffInTheSnapshot() throws {

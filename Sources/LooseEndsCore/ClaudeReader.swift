@@ -8,6 +8,7 @@ public final class ClaudeReader: SessionReader {
     private let live: URL
     private let startedAt: (Int32) -> Date?
 
+    private struct Task { var name: String?, status = "pending" }
     /// What has to be remembered between reads of one session's log.
     private struct Memory {
         var custom: String?, agent: String?, ai: String?
@@ -19,12 +20,21 @@ public final class ClaudeReader: SessionReader {
         var closedAt: Date?
         var helping = false   // at least one helper is still at work
         var prompting: Bool?   // a permission prompt is up; nil until the status file has been looked at
-        var tasks: [String: Bool] = [:]   // the agent's task list: number, and whether it's done
+        var tasks: [Int: Task] = [:]   // the agent's task list, by number
         var made = 0
-        var plan: [String] = []   // the desktop app's list for the current turn: the status of each step
-        var progress: TaskCount {
-            plan.isEmpty ? TaskCount(done: tasks.values.filter { $0 }.count, total: tasks.count)
-                : TaskCount(done: plan.filter { $0 == "completed" }.count, total: plan.count)
+        var plan: [Task] = []   // the desktop app's list for the current turn
+        /// The list that counts now, in order.
+        var list: [Task] { plan.isEmpty ? tasks.sorted { $0.key < $1.key }.map(\.value) : plan }
+        var progress: TaskCount { TaskCount(done: list.filter { $0.status == "completed" }.count, total: list.count) }
+        var latest: String?, recap: String?
+        var branch: String?, model: String?
+        var helpers: [String] = []   // what the running ones were asked to do
+        var details: Details {
+            var all = Details()
+            all.step = list.first { $0.status == "in_progress" }?.name; all.next = list.first { $0.status == "pending" }?.name
+            all.latest = latest; all.branch = branch; all.model = model
+            all.parts = helpers.map { Line(name: "Helper", text: $0) }
+            return all
         }
         var title: String { custom ?? agent ?? ai ?? URL(fileURLWithPath: folder).lastPathComponent }
         var scripted: Bool { entrypoint.hasPrefix("sdk") }
@@ -82,7 +92,7 @@ public final class ClaudeReader: SessionReader {
         guard !read.rows.isEmpty else { return }
 
         var known = memory[id] ?? Memory()
-        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil; known.tasks = [:]; known.made = 0; known.plan = [] }
+        if cursor == nil { known.pending = [:]; known.box = nil; known.closedAt = nil; known.tasks = [:]; known.made = 0; known.plan = []; known.latest = nil; known.recap = nil }
         var events: [SessionEvent] = []
         var asked: [Asked] = []
         for row in read.rows {
@@ -94,6 +104,7 @@ public final class ClaudeReader: SessionReader {
                   row["isSidechain"] as? Bool != true, let at = time(row), let uuid = row["uuid"] as? String else { continue }
             known.folder = row["cwd"] as? String ?? known.folder
             known.entrypoint = row["entrypoint"] as? String ?? known.entrypoint
+            known.branch = row["gitBranch"] as? String ?? known.branch
             known.lastRow = max(known.lastRow ?? at, at)
             var position = 0
             func add(_ kind: EventKind) {
@@ -105,7 +116,7 @@ public final class ClaudeReader: SessionReader {
             switch type {
             case "user": kinds = Self.fromUser(row, &known)
             case "assistant": kinds = Self.fromAssistant(row, &known, &question)
-            default: known.box = nil; kinds = [.turnStarted(byUser: true)]
+            default: known.box = nil; known.recap = nil; kinds = [.turnStarted(byUser: true)]
             }
             kinds.forEach(add)
             if let question { asked.append(Asked(at: at, text: question)) }
@@ -116,6 +127,7 @@ public final class ClaudeReader: SessionReader {
         batch.events += events
         if !asked.isEmpty { batch.questions[key] = asked }
         batch.progress[key] = known.progress
+        batch.details[key] = known.details
     }
 
     /// Keeps only what the events need, dropping tool output, file contents and pictures.
@@ -133,7 +145,7 @@ public final class ClaudeReader: SessionReader {
             var block = block
             switch block["type"] as? String {
             case "tool_result": block["content"] = nil
-            case "tool_use": if !Self.reads(block["name"] as? String ?? "") { block["input"] = nil }
+            case "tool_use": if !Self.reads(block["name"] as? String ?? "") { block["input"] = (block["input"] as? [String: Any])?.filter { Self.telling.contains($0.key) } }
             case "text": break
             default: return nil
             }
@@ -147,6 +159,24 @@ public final class ClaudeReader: SessionReader {
     private static func typedMidTurn(_ row: [String: Any]) -> Bool {
         guard let queued = row["attachment"] as? [String: Any], queued["type"] as? String == "queued_command" else { return false }
         return (queued["origin"] as? [String: Any])?["kind"] as? String == "human"
+    }
+
+    /// What says in a few words what a tool was used for. Not the command, which may hold a password.
+    private static let telling: Set = ["description", "file_path", "notebook_path", "query", "url", "skill", "subject"]
+    private static func use(_ name: String, _ input: [String: Any]) -> String? {
+        func word(_ key: String) -> String? { (input[key] as? String).flatMap(firstLine) }
+        func file() -> String? { (input["file_path"] ?? input["notebook_path"]).flatMap { $0 as? String }.map { URL(fileURLWithPath: $0).lastPathComponent } }
+        return switch name {
+        case "Bash", "Monitor": word("description")
+        case "Read": file().map { "Read \($0)" }
+        case "Edit", "NotebookEdit": file().map { "Edit \($0)" }
+        case "Write": file().map { "Write \($0)" }
+        case "WebSearch": word("query").map { "Search the web for \($0)" }
+        case "WebFetch": (input["url"] as? String).flatMap { URL(string: $0)?.host }.map { "Read \($0)" }
+        case "Skill": word("skill").map { "Use the skill \($0)" }
+        case "Agent": word("description").map { "Start a helper: \($0)" }
+        default: nil
+        }
     }
 
     /// The tools whose input matters here.
@@ -168,7 +198,7 @@ public final class ClaudeReader: SessionReader {
         if row["isMeta"] as? Bool == true || row["isCompactSummary"] as? Bool == true { return [] }
         let origin = (row["origin"] as? [String: Any])?["kind"] as? String
         if origin == nil, ["<command-name>", "<local-command", "<system-reminder>", "<bash-"].contains(where: text.hasPrefix) { return [] }
-        known.box = nil
+        known.box = nil; known.recap = nil; known.latest = nil
         known.plan = []
         return [.turnStarted(byUser: origin == nil || origin == "human")]
     }
@@ -177,6 +207,7 @@ public final class ClaudeReader: SessionReader {
         if row["isApiErrorMessage"] as? Bool == true { return [.turnStopped] }
         let message = row["message"] as? [String: Any] ?? [:]
         let blocks = message["content"] as? [[String: Any]] ?? []
+        known.model = modelName(message["model"] as? String) ?? known.model
         var kinds: [EventKind] = []
         for block in blocks where block["type"] as? String == "tool_use" {
             guard let name = block["name"] as? String, let id = block["id"] as? String else { continue }
@@ -184,12 +215,14 @@ public final class ClaudeReader: SessionReader {
             let ask: AskKind? = name == "AskUserQuestion" ? .question : name == "ExitPlanMode" ? .plan : nil
             known.pending[id] = ask != nil
             keepCount(name, input, &known)
+            known.latest = use(name, input) ?? known.latest
             if let ask {
                 kinds.append(.askOpened(ask, id: id))
                 let asked = (input["questions"] as? [[String: Any]] ?? []).compactMap { $0["question"] as? String }
                 question = ask == .plan ? "Approve the plan?" : asked.joined(separator: " ")
             } else if name.hasSuffix("ccd_turn__wrap_up") {
                 known.box = (input["ask"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                known.recap = (input["recap"] as? String).flatMap(firstLine)
             } else if let kind = step(name) {
                 kinds.append(.step(kind))
             }
@@ -206,36 +239,44 @@ public final class ClaudeReader: SessionReader {
         } else {
             kinds.append(.turnEnded(asks: nil))
         }
-        known.box = nil
+        known.latest = known.recap ?? firstLine(text) ?? known.latest
+        known.box = nil; known.recap = nil
         return kinds
     }
 
     private static func keepCount(_ name: String, _ input: [String: Any], _ known: inout Memory) {
         switch name {
         case "TaskCreate":
-            if known.tasks.values.allSatisfy({ $0 }) { known.tasks = [:] }   // the last list is done, so this starts another
+            if known.tasks.values.allSatisfy({ $0.status == "completed" }) { known.tasks = [:] }   // the last list is done, so this starts another
             known.made += 1
-            known.tasks["\(known.made)"] = false
+            known.tasks[known.made] = Task(name: input["subject"] as? String)
         case "TaskUpdate":
-            guard let id = input["taskId"] as? String, let status = input["status"] as? String else { return }
-            known.tasks[id] = status == "deleted" ? nil : status == "completed"
-            known.made = max(known.made, Int(id) ?? 0)
+            guard let id = (input["taskId"] as? String).flatMap({ Int($0) }) else { return }
+            let status = input["status"] as? String
+            if status == "deleted" { known.tasks[id] = nil } else if status != nil || known.tasks[id] != nil {
+                var task = known.tasks[id] ?? Task()   // it may have been made before this read began
+                task.status = status ?? task.status; task.name = input["subject"] as? String ?? task.name
+                known.tasks[id] = task
+            }
+            known.made = max(known.made, id)
         case "TodoWrite":
             let todos = input["todos"] as? [[String: Any]] ?? []
-            known.tasks = Dictionary(uniqueKeysWithValues: todos.enumerated().map { ("todo \($0)", $1["status"] as? String == "completed") })
+            known.tasks = Dictionary(uniqueKeysWithValues: todos.enumerated().map { ($0, Self.task($1)) })
         case _ where name.hasSuffix("ccd_turn__wrap_up"):
             known.plan = []
         case _ where name.hasSuffix("ccd_turn__update_plan"):
-            if let items = input["items"] as? [[String: Any]] { known.plan = items.map { $0["status"] as? String ?? "pending" } }
+            if let items = input["items"] as? [[String: Any]] { known.plan = items.map(Self.task) }
             if input["advance"] as? Bool == true {
-                if let now = known.plan.firstIndex(of: "in_progress") { known.plan[now] = "completed" }
-                if let next = known.plan.firstIndex(of: "pending") { known.plan[next] = "in_progress" }
+                if let now = known.plan.firstIndex(where: { $0.status == "in_progress" }) { known.plan[now].status = "completed" }
+                if let next = known.plan.firstIndex(where: { $0.status == "pending" }) { known.plan[next].status = "in_progress" }
             }
-            for number in input["done"] as? [Int] ?? [] where known.plan.indices.contains(number - 1) { known.plan[number - 1] = "completed" }
-            if let start = input["start"] as? Int, known.plan.indices.contains(start - 1) { known.plan[start - 1] = "in_progress" }
+            for number in input["done"] as? [Int] ?? [] where known.plan.indices.contains(number - 1) { known.plan[number - 1].status = "completed" }
+            if let start = input["start"] as? Int, known.plan.indices.contains(start - 1) { known.plan[start - 1].status = "in_progress" }
         default: break
         }
     }
+
+    private static func task(_ item: [String: Any]) -> Task { Task(name: item["content"] as? String, status: item["status"] as? String ?? "pending") }
 
     private static func step(_ name: String) -> StepKind? {
         switch name {
@@ -253,6 +294,11 @@ public final class ClaudeReader: SessionReader {
     private func readHelpers(of session: URL, since: Date, cursors: [String: Int64], now: Date, into batch: inout Batch) {
         let key = SessionKey(tool: .claude, id: session.lastPathComponent)
         memory[key.id]?.helping = false
+        var running: [(at: Date, name: String)] = []
+        defer {
+            memory[key.id]?.helpers = running.sorted { $0.at > $1.at }.map(\.name)
+            batch.details[key] = memory[key.id]?.details
+        }
         let wanted: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         guard let walk = FileManager.default.enumerator(at: session.appendingPathComponent("subagents"), includingPropertiesForKeys: Array(wanted)) else { return }
         for case let file as URL in walk where file.pathExtension == "jsonl" && file.lastPathComponent.hasPrefix("agent-") {
@@ -266,7 +312,12 @@ public final class ClaudeReader: SessionReader {
                 batch.events.append(SessionEvent(key: key, at: start, kind: .helperStarted(id: id), source: "\(id)#start"))
                 batch.cursors[file.path] = 0
             }
-            guard Self.saysFinished(file) || now.timeIntervalSince(changed) > 30 * 60 else { memory[key.id]?.helping = true; continue }
+            let about = Self.about(file)
+            guard about.finished || now.timeIntervalSince(changed) > 30 * 60 else {
+                memory[key.id]?.helping = true
+                if let name = about.name { running.append((changed, name)) }
+                continue
+            }
             let last = (try? LogTail.lastTime(file)) ?? changed
             batch.events.append(SessionEvent(key: key, at: last, kind: .helperEnded(id: id), source: "\(id)#end"))
             batch.cursors[file.path] = size
@@ -287,11 +338,11 @@ public final class ClaudeReader: SessionReader {
         return nil
     }
 
-    private static func saysFinished(_ file: URL) -> Bool {
+    private static func about(_ file: URL) -> (finished: Bool, name: String?) {
         let meta = file.deletingPathExtension().appendingPathExtension("meta.json")
         guard let data = try? Data(contentsOf: meta),
-              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return fields["finished"] as? Bool == true
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (false, nil) }
+        return (fields["finished"] as? Bool == true, (fields["description"] as? String).flatMap(firstLine))
     }
 
     // MARK: Is it still running?

@@ -57,6 +57,42 @@ final class SnapshotTests: XCTestCase {
         XCTAssertNil(folder("/tmp/example-shop", title: "example-shop"))
     }
 
+    private func card(_ id: String = "a", _ events: (Double, EventKind)..., question: String? = nil, progress: TaskCount? = nil, folder: String = "/tmp/example-shop", edit: (inout Details) -> Void) -> Row? {
+        let key = SessionKey(tool: .claude, id: id)
+        var one = SessionInput(info: SessionInfo(key: key, title: "T", folder: folder, inTerminal: false),
+                               events: events.enumerated().map { SessionEvent(key: key, at: ago($1.0), kind: $1.1, source: "\($0)") }, notNow: [], alive: true, question: question)
+        var details = Details(); edit(&details); one.details = details; one.progress = progress
+        return make([one]).light.sessions.first
+    }
+    private func text(_ row: Row?) -> [String] { row?.lines.map { "\($0.name): \($0.text)" } ?? [] }
+
+    func testACardSaysWhichStepComesNowAndWhichIsNext() {
+        func fill(_ d: inout Details) { d.step = "Write the tests"; d.next = "Run them"; d.latest = "Edit Shop.swift" }
+        let left = TaskCount(done: 1, total: 4)
+        XCTAssertEqual(text(card("a", (12, .turnStarted(byUser: true)), progress: left, edit: fill)), ["Now: Write the tests", "Next: Run them", "Latest: Edit Shop.swift"])
+        XCTAssertEqual(text(card("a", (12, .turnStarted(byUser: true)), (1, .turnEnded(asks: nil)), progress: left, edit: fill)), ["Latest: Edit Shop.swift"], "a finished one is on no step")
+    }
+
+    func testACardSaysWhereItWorksWithWhatAndForHowLong() {
+        func fill(_ d: inout Details) { d.branch = "main"; d.model = "Opus 5.6" }
+        XCTAssertEqual(card("a", (12, .turnStarted(byUser: true)), edit: fill)?.facts, ["example-shop", "branch main", "Opus 5.6", "12 min so far"])
+        XCTAssertEqual(card("a", (0.5, .turnStarted(byUser: true)), folder: "") { $0.branch = "HEAD" }?.facts, [], "no branch, and it only just began")
+        XCTAssertEqual(card("a", (12, .turnStarted(byUser: true)), (5, .turnEnded(asks: nil)), edit: fill)?.facts, ["example-shop", "branch main", "Opus 5.6"], "the status already says when")
+    }
+
+    func testACardDoesNotRepeatTheQuestion() {
+        XCTAssertEqual(text(card("a", (5, .turnEnded(asks: .endedWithQuestion)), question: "Ship it?") { $0.latest = "Tests pass. Ship it?" }), [])
+        XCTAssertEqual(text(card("a", (5, .turnEnded(asks: .box)), question: "Ship it?") { $0.latest = "Tests pass." }), ["Latest: Tests pass."])
+    }
+
+    func testACardNamesAFewPartsAndCountsTheRest() {
+        func threads(_ n: Int) -> [String] { text(card("a", (5, .turnStarted(byUser: true))) { $0.parts = (1...n).map { Line(name: "Thread", text: "T\($0)") } }) }
+        XCTAssertEqual(threads(2), ["Thread: T1", "Thread: T2"])
+        XCTAssertEqual(threads(5), ["Thread: T1", "Thread: T2", "Thread: T3", "Thread: and 2 more"])
+    }
+
+    func testARowKnowsItsProject() { XCTAssertEqual(card("a", (5, .turnStarted(byUser: true))) { $0.project = "chan_01Ex" }?.project, "chan_01Ex") }
+
     func testOrder() {
         let rows = make([
             session("closed", (9, .turnStarted(byUser: true)), (8, .closed)),
@@ -175,8 +211,12 @@ final class SnapshotTests: XCTestCase {
         let page: [(Double, EventKind)] = turn(300, 22, [.run, .edit], .box) + turn(240, 30, [.edit], nil) + turn(39, 21, [.edit, .app, .run], .box)
         let tests: [(Double, EventKind)] = turn(200, 40, [.run], nil) + turn(26, 99, [.run, .run, .edit], nil)
         let notes: [(Double, EventKind)] = turn(420, 15, [.read], .endedWithQuestion) + turn(36, 14, [.read, .app], nil)
+        var report = input("demo-query", .claude, "Example report query", nil, query + queryNow), details = Details()
+        details.step = "Compare both months"; details.next = "Write the summary"; details.latest = "Run the query for March"; details.branch = "report"; details.model = "Opus 5.6"
+        details.parts = [Line(name: "Helper", text: "Check the totals"), Line(name: "Helper", text: "Look for gaps")]
+        report.details = details; report.progress = TaskCount(done: 2, total: 5)
         return makeSnapshot([
-            input("demo-query", .claude, "Example report query", nil, query + queryNow),
+            report,
             input("demo-page", .claude, "Example landing page", "Keep the old headline?", page),
             input("demo-tests", .codex, "Example test cleanup", nil, tests),
             input("demo-notes", .antigravity, "Example release notes", nil, notes),

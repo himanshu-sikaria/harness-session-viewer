@@ -2,7 +2,7 @@ import AppKit
 
 func catchesClick(at point: CGPoint, hits: [CGRect]) -> Bool { hits.contains { $0.contains(point) } }
 
-func ledgeFrame(visible: CGRect) -> CGRect { CGRect(x: visible.minX, y: visible.minY, width: visible.width, height: 350) }
+func ledgeFrame(visible: CGRect) -> CGRect { CGRect(x: visible.minX, y: visible.minY, width: visible.width, height: 460) }
 
 /// A point on the screen as the page counts it, from its top left. Nil when it's outside the strip.
 func pagePoint(_ point: CGPoint, in frame: CGRect) -> CGPoint? {

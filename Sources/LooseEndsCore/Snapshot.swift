@@ -46,12 +46,16 @@ public struct Row: Codable, Sendable {
     public let folder: String?
     /// Only while there is something left to do.
     public let progress: TaskCount?
+    /// For the card: what it is on, what it did last and what works under it, then where it works and with what.
+    public let lines: [Line], facts: [String]
+    /// The id of the Claude project this is.
+    public let project: String?
 
     public var key: SessionKey { SessionKey(tool: tool, id: id) }
     var light: Row {
         Row(tool: tool, toolName: toolName, id: id, title: title, status: status, state: state, since: since, question: question,
             look: look, place: place, spans: [], steps: [], helpers: [], helpersNow: helpersNow, inTerminal: inTerminal,
-            folder: folder, progress: progress)
+            folder: folder, progress: progress, lines: lines, facts: facts, project: project)
     }
 }
 
@@ -61,6 +65,7 @@ public struct SessionInput {
     var closed: Date? = nil
     var progress: TaskCount? = nil
     var ending: Ending? = nil
+    var details: Details? = nil
 }
 
 private let day: TimeInterval = 24 * 3600
@@ -81,13 +86,16 @@ func makeSnapshot(_ inputs: [SessionInput], problems: [Tool: String], now: Date)
         count[line.state, default: 0] += 1
         let running = line.state == .working ? line.helpers.filter { $0.end == nil }.count : 0
         let place = line.state == .working ? place(line.steps.filter { $0.at >= line.since }, now: now) : nil
+        let progress = line.state == .working || line.state == .needsYou ? left(input.progress) : nil
+        let question = line.state == .needsYou ? words(line.spans.last?.ask, input.question) : nil
         rows.append(Row(tool: input.info.key.tool, toolName: input.info.key.tool.name, id: input.info.key.id, title: input.info.title,
                         status: status(line, tool: input.info.key.tool, place: place, helpers: running, ending: input.ending, now: now), state: line.state, since: line.since,
-                        question: line.state == .needsYou ? words(line.spans.last?.ask, input.question) : nil,
+                        question: question,
                         look: look(input.info.key.id), place: place,
                         spans: line.spans.filter { ($0.end ?? now) > start }, steps: line.steps.filter { $0.at > start },
                         helpers: line.helpers.filter { ($0.end ?? now) > start }, helpersNow: running, inTerminal: input.info.inTerminal,
-                        folder: folder(input.info), progress: line.state == .working || line.state == .needsYou ? left(input.progress) : nil))
+                        folder: folder(input.info), progress: progress,
+                        lines: lines(input.details, onList: progress != nil, question: question, helpers: running), facts: facts(input, line, now: now), project: input.details?.project))
     }
     let order: [State] = [.needsYou, .working, .yourTurn, .closed]
     rows.sort { a, b in
@@ -104,6 +112,25 @@ func makeSnapshot(_ inputs: [SessionInput], problems: [Tool: String], now: Date)
 private func folder(_ info: SessionInfo) -> String? {
     let name = URL(fileURLWithPath: info.folder.isEmpty ? "/" : info.folder).lastPathComponent
     return name == "/" || name == info.title ? nil : name
+}
+
+private let mostParts = 3   // a card stays small
+
+private func lines(_ details: Details?, onList: Bool, question: String?, helpers: Int) -> [Line] {
+    guard let details else { return [] }
+    var lines: [Line] = []
+    func add(_ name: String, _ text: String?) { if let text, !text.isEmpty { lines.append(Line(name: name, text: text)) } }
+    if onList { add("Now", details.step); add("Next", details.next) }
+    if question.map({ details.latest?.contains($0) == true }) != true { add("Latest", details.latest) }
+    let parts = details.parts.filter { $0.name != "Helper" || helpers > 0 }
+    lines += parts.prefix(mostParts)
+    if parts.count > mostParts { add(parts[0].name, "and \(parts.count - mostParts) more") }
+    return lines
+}
+
+private func facts(_ input: SessionInput, _ line: Timeline, now: Date) -> [String] {
+    let branch = input.details?.branch.flatMap { $0.isEmpty || $0 == "HEAD" ? nil : "branch \($0)" }, spent = now.timeIntervalSince(line.since)
+    return [folder(input.info), branch, input.details?.model, line.state == .working && spent >= 60 ? "\(minutesText(spent)) so far" : nil].compactMap { $0 }
 }
 
 private func left(_ progress: TaskCount?) -> TaskCount? { progress.flatMap { $0.done < $0.total ? $0 : nil } }

@@ -9,8 +9,8 @@ final class LedgePanelTests: XCTestCase {
         XCTAssertFalse(catchesClick(at: CGPoint(x: 140, y: 100), hits: []))
     }
     func testFrameSitsAboveTheDockAndFollowsTheScreen() {
-        XCTAssertEqual(ledgeFrame(visible: CGRect(x: 0, y: 70, width: 1440, height: 800)), CGRect(x: 0, y: 70, width: 1440, height: 350))
-        XCTAssertEqual(ledgeFrame(visible: CGRect(x: 60, y: 0, width: 2500, height: 1400)), CGRect(x: 60, y: 0, width: 2500, height: 350))
+        XCTAssertEqual(ledgeFrame(visible: CGRect(x: 0, y: 70, width: 1440, height: 800)), CGRect(x: 0, y: 70, width: 1440, height: 460))
+        XCTAssertEqual(ledgeFrame(visible: CGRect(x: 60, y: 0, width: 2500, height: 1400)), CGRect(x: 60, y: 0, width: 2500, height: 460))
     }
     func testStripHidesBehindTheMainWindow() {
         var strip = LedgeState(on: true)

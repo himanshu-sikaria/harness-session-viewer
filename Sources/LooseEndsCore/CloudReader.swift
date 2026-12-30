@@ -21,8 +21,13 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
     private var _waits = false, _claudeInFront = false
     private var calls = 0
     private let second: TimeInterval
+    /// What the last look found: the list, and the followed sessions by id.
     private var latest: [CloudSession]?
-    private var present: Set<SessionKey>?
+    private var whole = false
+    private var found: [String: CloudSession] = [:], gone: Set<String> = [], lookedUp: [String: Date] = [:]
+    /// When each followed session was first asked for.
+    private var tried: [String: Date] = [:]
+    private var _followed: [String] = []
     /// Set while looking fails: why, since when, and how many times in a row.
     private var failure: (error: Error, since: Date, times: Int)?
     /// When each running turn was first seen.
@@ -51,6 +56,23 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
         }
     }
 
+    /// Sessions of Claude projects, which Claude's list leaves out.
+    public var followed: [String] {
+        get { lock.withLock { _followed } }
+        set {
+            change {
+                defer { _followed = newValue }
+                guard _followed != newValue else { return false }
+                found = found.filter { newValue.contains($0.key) }; gone.formIntersection(newValue); lookedUp = lookedUp.filter { newValue.contains($0.key) }; tried = tried.filter { newValue.contains($0.key) }
+                looked = .distantPast
+                return true
+            }
+        }
+    }
+
+    /// What each followed session that was found is called.
+    public var names: [String: String] { lock.withLock { found.mapValues(Self.name) } }
+
     /// A cloud session is red. The list can't tell, because it doesn't know about Not now and Close.
     public var waits: Bool {
         get { lock.withLock { _waits } }
@@ -77,16 +99,18 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
             } else if !looking {
                 callBack(in: due.timeIntervalSince(now))
             }
-            if let failure, latest == nil || now.timeIntervalSince(failure.since) > Self.forgives { throw failure.error }
-            return batch(latest ?? [], now: now)
+            if let failure, latest == nil || failure.error is SignedOut || now.timeIntervalSince(failure.since) > Self.forgives { throw failure.error }
+            return batch(now: now)
         }
     }
 
     private func pace(_ now: Date) -> TimeInterval {
         // Each failure starts the program anew, so one that goes on failing is asked less and less.
-        if let failure { return min(600, Self.sometimes * pow(2, Double(min(failure.times, 10) - 1))) }
+        // Someone who has just signed in shouldn't have to wait long to see it work.
+        if let failure { return min(failure.error is SignedOut ? Self.seldom : 600, Self.sometimes * pow(2, Double(min(failure.times, 10) - 1))) }
         if _waits, _claudeInFront { return Self.closely }
-        guard let rows = latest else { return Self.sometimes }
+        guard latest != nil else { return Self.sometimes }
+        let rows = rows
         if _waits || rows.contains(where: Self.busy) { return Self.often }
         return _claudeInFront || rows.contains { now.timeIntervalSince($0.last) < Self.lively } ? Self.sometimes : Self.seldom
     }
@@ -103,14 +127,21 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
 
     private func look(_ now: Date) {
         guard on else { return lock.withLock { looking = false } }
-        let result = Result { try list.sessions() }
+        let ids = lock.withLock { _followed.filter { isDue($0, now) } }
+        let result = Result { try list.sessions(also: ids) }
         let tell = lock.withLock { () -> @Sendable () -> Void in
             looking = false
             switch result {
             case .success(let list):
-                let mine = list.rows.filter { $0.active && $0.kind != "bridge" }
-                present = list.whole ? Set(mine.map { SessionKey(tool: .cloud, id: $0.id) }) : nil
-                latest = mine.filter { now.timeIntervalSince($0.last) < Collector.keeps }
+                latest = list.rows.filter { !ids.contains($0.id) }
+                whole = list.whole
+                for id in ids where _followed.contains(id) {
+                    tried[id] = tried[id] ?? now
+                    let row = list.rows.first { $0.id == id }
+                    guard row != nil || list.gone.contains(id) else { continue }   // it couldn't be read just now
+                    found[id] = row; lookedUp[id] = now
+                    if row == nil { gone.insert(id) } else { gone.remove(id) }
+                }
                 failure = nil
             case .failure(let error):
                 failure = (error, failure?.since ?? now, (failure?.times ?? 0) + 1)
@@ -120,17 +151,77 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
         tell()
     }
 
+    /// Everything there is: the list, and what you follow.
+    private var rows: [CloudSession] {
+        let listed = latest ?? [], known = Set(listed.map(\.id))
+        return (listed + _followed.compactMap { found[$0] }.filter { !known.contains($0.id) }).filter { $0.active && $0.kind != "bridge" }
+    }
+
+    /// The same with one row for each project: its chat hands out the work, so its threads only say whether that work goes on.
+    private func shown(_ now: Date) -> [CloudSession] {
+        // One that couldn't be read yet may be the chat that a thread belongs to.
+        let unsure = _followed.contains { found[$0] == nil && !gone.contains($0) && now.timeIntervalSince(tried[$0] ?? now) < Self.forgives }
+        let rows = rows, projects = Set(found.values.filter(\.leads).compactMap(\.project))
+        return rows.compactMap { row in
+            guard let id = row.project, projects.contains(id) else { return unsure && row.project != nil && !row.leads ? nil : row }
+            guard row.leads else { return nil }
+            if Self.busy(row) || Self.asks(row) { return row }
+            let threads = rows.filter { $0.project == id && !$0.leads }
+            // Only you can give a permission. Any other question goes to the project's chat.
+            let first = threads.first { $0.status == "requires_action" } ?? threads.first(where: Self.busy)
+            var project = row
+            project.status = first?.status ?? row.status
+            project.last = first?.status == "requires_action" ? first!.last : threads.map(\.last).reduce(row.last, max)
+            return project
+        }
+    }
+
+    private func details(_ row: CloudSession, _ now: Date) -> Details {
+        var details = Details()
+        details.latest = row.detail.flatMap(firstLine); details.branch = row.branch; details.model = modelName(row.model)
+        guard row.leads, let id = row.project else { return details }
+        details.project = projectID(id)
+        func rank(_ thread: CloudSession) -> Int { thread.status == "requires_action" ? 0 : Self.busy(thread) ? 1 : Self.asks(thread) ? 2 : 3 }
+        let threads = rows.filter { $0.project == id && !$0.leads }.sorted { (rank($0), $1.last, $0.id) < (rank($1), $0.last, $1.id) }
+        details.parts = threads.map { Line(name: "Thread", text: Self.name($0), note: Self.state($0, now)) }
+        return details
+    }
+    private static func state(_ row: CloudSession, _ now: Date) -> String {
+        let spent = now.timeIntervalSince(row.last), ago = spent < 60 ? "just now" : minutesText(spent) + " ago"
+        if row.status == "requires_action" { return "needs your permission" }
+        if busy(row) { return "working" }
+        if asks(row) { return "has a question" }
+        return row.status == "failed" ? "failed \(ago)" : row.ending == "review_ready" ? "ready for review" : "finished \(ago)"
+    }
+
+    /// Each followed session is a question of its own, so one that has long been quiet is asked after less often.
+    private func isDue(_ id: String, _ now: Date) -> Bool {
+        guard let at = lookedUp[id] else { return true }
+        if now.timeIntervalSince(at) >= Self.seldom { return true }
+        guard let row = found[id] else { return false }
+        return _claudeInFront || Self.busy(row) || Self.asks(row) || now.timeIntervalSince(row.last) < Self.lively
+    }
+
+    /// A project's chat is titled: Project coordinator ("Its name").
+    private static func name(_ row: CloudSession) -> String {
+        let before = "Project coordinator (\"", after = "\")", title = row.title
+        guard row.leads, title.hasPrefix(before), title.hasSuffix(after), title.count > before.count + after.count else { return title.isEmpty ? "Cloud session" : title }
+        return String(title.dropFirst(before.count).dropLast(after.count))
+    }
+    private static func asks(_ row: CloudSession) -> Bool { ["need_input", "blocked", "waiting"].contains(row.ending) }
     private static func busy(_ row: CloudSession) -> Bool { ["running", "pending", "requires_action"].contains(row.status) }
 
-    private func batch(_ rows: [CloudSession], now: Date) -> Batch {
+    private func batch(now: Date) -> Batch {
         var batch = Batch()
-        batch.present = present
-        for row in rows {
+        let rows = shown(now), unread = _followed.filter { found[$0] == nil && !gone.contains($0) }
+        if latest != nil, whole { batch.present = Set((rows.map(\.id) + unread).map { SessionKey(tool: .cloud, id: $0) }) }
+        for row in rows where now.timeIntervalSince(row.last) < Collector.keeps {
             let key = SessionKey(tool: .cloud, id: row.id), mark = Int64(row.last.timeIntervalSince1970 * 1000)
             if moments[row.id]?.mark != mark { moments[row.id] = (mark, min(row.last, now)) }
             let last = moments[row.id]!.at
             func add(_ kind: EventKind, _ source: String, at: Date) { batch.events.append(SessionEvent(key: key, at: at, kind: kind, source: source)) }
-            batch.sessions.append(SessionInfo(key: key, title: row.title.isEmpty ? "Cloud session" : row.title, folder: "", inTerminal: false))
+            batch.sessions.append(SessionInfo(key: key, title: Self.name(row), folder: row.project == nil ? row.repository ?? "" : "Claude project", inTerminal: false))
+            batch.details[key] = details(row, now)
             batch.alive[key] = Self.busy(row)
             batch.endings[key] = row.status == "failed" ? .failed : row.ending == "review_ready" ? .toReview : nil
 
@@ -154,11 +245,22 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
             default:
                 turns[row.id] = nil
                 settle("end \(mark)", at: last)
-                let asks = ["need_input", "blocked", "waiting"].contains(row.ending)
+                let asks = Self.asks(row)
                 add(asks ? .askOpened(.endedWithQuestion, id: "question") : .turnEnded(asks: nil), "end \(mark)", at: last)
                 if asks, let words = row.asks, !words.isEmpty { batch.questions[key] = [Asked(at: last, text: questionLine(words))] }
             }
         }
         return batch
     }
+}
+
+/// The cloud sessions named in a text, such as a project's own answer about itself.
+/// The same session is written both as session_… and as cse_….
+public func cloudSessionIDs(in text: String) -> [String] {
+    var ids: [String] = []
+    for match in text.matches(of: #/(?:^|[^A-Za-z0-9_])(?:session|cse)_([A-Za-z0-9]{8,})/#) {
+        let id = "session_" + match.1
+        if !ids.contains(id) { ids.append(id) }
+    }
+    return ids
 }

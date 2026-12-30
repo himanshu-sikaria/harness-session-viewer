@@ -7,6 +7,9 @@
   ],
   "sessions" : [
     {
+      "facts" : [
+        "tmp"
+      ],
       "folder" : "tmp",
       "helpers" : [
 
@@ -14,6 +17,9 @@
       "helpersNow" : 0,
       "id" : "demo-page",
       "inTerminal" : false,
+      "lines" : [
+
+      ],
       "look" : 2,
       "question" : "Keep the old headline?",
       "since" : 1778306120000,
@@ -705,6 +711,12 @@
       "toolName" : "Claude Code"
     },
     {
+      "facts" : [
+        "tmp",
+        "branch report",
+        "Opus 5.6",
+        "12 min so far"
+      ],
       "folder" : "tmp",
       "helpers" : [
         {
@@ -765,8 +777,34 @@
       "helpersNow" : 6,
       "id" : "demo-query",
       "inTerminal" : false,
+      "lines" : [
+        {
+          "name" : "Now",
+          "text" : "Compare both months"
+        },
+        {
+          "name" : "Next",
+          "text" : "Write the summary"
+        },
+        {
+          "name" : "Latest",
+          "text" : "Run the query for March"
+        },
+        {
+          "name" : "Helper",
+          "text" : "Check the totals"
+        },
+        {
+          "name" : "Helper",
+          "text" : "Look for gaps"
+        }
+      ],
       "look" : 7,
       "place" : "run",
+      "progress" : {
+        "done" : 2,
+        "total" : 5
+      },
       "since" : 1778306480000,
       "spans" : [
         {
@@ -1961,6 +1999,10 @@
       "toolName" : "Claude Code"
     },
     {
+      "facts" : [
+        "tmp",
+        "26 min so far"
+      ],
       "folder" : "tmp",
       "helpers" : [
 
@@ -1968,6 +2010,9 @@
       "helpersNow" : 0,
       "id" : "demo-tests",
       "inTerminal" : false,
+      "lines" : [
+
+      ],
       "look" : 2,
       "place" : "edit",
       "since" : 1778305640000,
@@ -2579,6 +2624,9 @@
       "toolName" : "Codex"
     },
     {
+      "facts" : [
+        "tmp"
+      ],
       "folder" : "tmp",
       "helpers" : [
 
@@ -2586,6 +2634,9 @@
       "helpersNow" : 0,
       "id" : "demo-notes",
       "inTerminal" : false,
+      "lines" : [
+
+      ],
       "look" : 7,
       "since" : 1778305880000,
       "spans" : [

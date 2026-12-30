@@ -27,7 +27,7 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 | State | When | Shown as |
 |---|---|---|
 | Working | A turn is running, or helpers it started still are | Tight thread, character at work |
-| **Needs you** | A question, plan approval or permission prompt is open, or the turn ended with a question | Red, loose thread, red mark |
+| **Needs you** | A question, plan approval or permission prompt is open, or the turn ended with a question | Red, loose thread, red laptop |
 | Your turn | The turn finished without a question | Pale thread, lights out |
 
 - "Ended with a question" means a sentence in the last 300 characters of the final message ends with a question mark (one inside a link, code or quotation marks doesn't count), or a question in the Claude desktop app's next-step box.
@@ -40,7 +40,7 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 ## Rules the code keeps
 
 - **Never write to a tool's files.** Their databases are opened read-only.
-- **Keep no conversation text.** Tests use made-up sessions only.
+- **Keep no conversation text.** Questions and the words on a card (`Details`) stay in memory. A command itself is never shown, only the description the agent gave it, because a command can hold a password. Tests use made-up sessions only.
 - **No network, unless cloud sessions are on.** Even then the app opens no connection itself. It keeps one `claude` process running and asks it for the list (`ClaudeProgram.swift`). It sends no prompt, and that process saves no session. Turning the switch off stops it.
 - **Pages load nothing from outside.** They carry a content security policy that only allows the app's own files.
 - **Session names and questions are treated as untrusted text.** They are never inserted as HTML.
@@ -66,4 +66,6 @@ Most pauses are just finished turns. If each one turned red, you would soon stop
 - The strip stays on the main display.
 - If macOS doesn't report a change in a project folder that was quiet until then, it takes up to a minute to show.
 - A turn in the cloud shorter than the time between two looks shows only its end.
+- Claude's summary of a cloud session is written at certain moments, so **Latest** can be older than what it is doing now.
 - The cloud list is an internal feature of Claude Code and can change without notice.
+- Claude's list leaves out the sessions of a Claude project (seen with 2.1.355). Each one you follow is looked up by its id with `get_cloud_session`, every two minutes at most once it has been quiet for ten. New threads can't be found that way, so they have to be added by hand. A project is one row: its chat, which also counts as working while a known thread does (`shown` in `CloudReader.swift`). The address of its page is worked out from a tag on its sessions (`projectID` in `Words.swift`).

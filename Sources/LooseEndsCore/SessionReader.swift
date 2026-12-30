@@ -11,6 +11,27 @@ public struct TaskCount: Codable, Equatable, Sendable {
     public init(done: Int, total: Int) { self.done = done; self.total = total }
 }
 
+/// One line of a session's card: what kind of thing it is, its words, and how it is doing.
+public struct Line: Codable, Equatable, Sendable {
+    public let name, text: String
+    public let note: String?
+    public init(name: String, text: String, note: String? = nil) { self.name = name; self.text = text; self.note = note }
+}
+
+/// What a card can say beyond the status, mostly in the agent's own words. Held in memory only, like the questions.
+public struct Details: Equatable, Sendable {
+    /// The step of its own list that it is on, and the one after that.
+    public var step: String?, next: String?
+    /// The last thing it said or did.
+    public var latest: String?
+    /// What goes on under it: a project's threads, or its helpers.
+    public var parts: [Line] = []
+    public var branch: String?, model: String?
+    /// Set when this is a Claude project: its id, the way its address has it.
+    public var project: String?
+    public init() {}
+}
+
 public struct Batch: Sendable {
     public var sessions: [SessionInfo] = []
     public var events: [SessionEvent] = []
@@ -18,6 +39,7 @@ public struct Batch: Sendable {
     public var questions: [SessionKey: [Asked]] = [:]
     /// Kept in memory only, like the questions. A total of 0 means the list is over.
     public var progress: [SessionKey: TaskCount] = [:]
+    public var details: [SessionKey: Details] = [:]
     /// Whether the agent is still going. A session left out can't be told.
     public var alive: [SessionKey: Bool] = [:]
     /// Everything the tool still has, when it can tell. A session that isn't in here was archived or deleted.

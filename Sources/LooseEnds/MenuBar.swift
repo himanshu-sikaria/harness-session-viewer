@@ -25,6 +25,7 @@ func barText(_ snapshot: Snapshot) -> String {
     var ledgeShown: () -> Bool = { false }
     var onCloud: () -> Void = {}
     var cloudShown: () -> Bool = { false }
+    var onFollow: () -> Void = {}
     var onNotify: () -> Void = {}
     var notifies: () -> Bool = { false }
     var onJump: () -> Void = {}
@@ -95,6 +96,8 @@ func barText(_ snapshot: Snapshot) -> String {
         let cloud = add(menu, "Show Cloud Sessions", #selector(toggleCloud))
         cloud.state = cloudShown() ? .on : .off
         cloud.toolTip = "Asks Claude Code on this Mac for your cloud sessions. It goes online to get them."
+        let follow = add(menu, "Follow a Claude Project…", cloudShown() ? #selector(askToFollow) : nil)
+        follow.toolTip = cloudShown() ? "Claude's list of cloud sessions leaves projects out, so you say which ones to show." : "Show cloud sessions first."
         add(menu, "Open at Login", #selector(toggleLogin)).state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(NSMenuItem(title: "Quit Loose Ends", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
     }
@@ -112,6 +115,7 @@ func barText(_ snapshot: Snapshot) -> String {
     @objc private func toggleAll() { onAll() }
     @objc private func toggleLedge() { onLedge() }
     @objc private func toggleCloud() { onCloud() }
+    @objc private func askToFollow() { onFollow() }
     @objc private func openWindow() { onWindow() }
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp

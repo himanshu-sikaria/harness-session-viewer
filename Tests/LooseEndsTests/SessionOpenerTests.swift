@@ -46,6 +46,11 @@ final class SessionOpenerTests: XCTestCase {
         XCTAssertEqual(opening(info(.cloud, "session_01Ab")), .link(URL(string: "claude://code/session_01Ab")!, otherwise: URL(string: "https://claude.ai/code/session_01Ab")!))
         for id in ["", "../settings", "session_1?x=1", "x/y", "main-window"] { XCTAssertEqual(opening(info(.cloud, id)), .app(bundleID: "com.anthropic.claudefordesktop"), id) }
     }
+    func testAProjectOpensItsOwnPage() {
+        func opening(_ project: String) -> Opening { LooseEnds.opening(for: info(.cloud, "session_01Ab"), project: project, claude: ClaudeSessions(home: home)) }
+        XCTAssertEqual(opening("chan_01Ab"), .link(URL(string: "claude://code/project/chan_01Ab")!, otherwise: URL(string: "https://claude.ai/code/project/chan_01Ab")!))
+        for odd in ["", "x", "chan_01/../..", "chan_1?thread=x"] { XCTAssertEqual(opening(odd), self.opening(info(.cloud, "session_01Ab")), "its chat is the next best: \(odd)") }
+    }
     func testAnIdCannotAddToALink() throws {
         XCTAssertEqual(opening(info(.codex, "a&x=1")), .app(bundleID: "com.openai.codex"))
         XCTAssertEqual(opening(info(.codex, "../settings")), .app(bundleID: "com.openai.codex"))

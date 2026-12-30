@@ -4,30 +4,48 @@ import Foundation
 public struct CloudSession: Equatable, Sendable {
     let id, title: String
     /// running, pending, requires_action, idle or failed. Any word but the first three counts as idle.
-    let status: String
+    var status: String
     let active: Bool
     /// "bridge" is a Remote Control session, which runs on someone's computer.
     let kind: String?
-    let last: Date
+    var last: Date
     /// How its last turn ended, and what it asked for.
     let ending, asks: String?
+    /// The Claude project it belongs to, and whether it is that project's own chat.
+    var project: String? = nil
+    var leads = false
+    /// What it last did, in a few words.
+    var detail: String? = nil
+    var repository: String? = nil, branch: String? = nil, model: String? = nil
 }
 
 public struct CloudList: Sendable {
-    let rows: [CloudSession]
+    var rows: [CloudSession]
     /// Nothing was left out for length.
     let whole: Bool
+    /// Sessions asked for by id that no longer exist.
+    var gone: Set<String> = []
 }
 
 public protocol CloudListing: AnyObject, Sendable {
-    func sessions() throws -> CloudList
+    /// The list, and each of these sessions, which the list may leave out.
+    func sessions(also ids: [String]) throws -> CloudList
     func stop()
+}
+
+extension CloudListing {
+    func sessions() throws -> CloudList { try sessions(also: []) }
 }
 
 struct ClaudeProgramError: Error { let reason: String }
 
+/// `claude` has its own sign-in, apart from the Claude app's. This won't pass by itself: someone has to sign in.
+struct SignedOut: Error {
+    let says = "Claude Code is signed out, so cloud sessions can't be read. To sign in, run claude auth login in Terminal"
+}
+
 /// Asks the `claude` program on this Mac for the account's cloud sessions. It uses its own sign-in, which this app never sees.
-/// Only the list is asked for: no prompt is sent, and no session is started or saved.
+/// Only the list, and single rows of it, are asked for: no prompt is sent, and no session is started or saved.
 /// Use it from one queue.
 public final class ClaudeProgram: CloudListing, @unchecked Sendable {
     private let home: URL
@@ -48,19 +66,27 @@ public final class ClaudeProgram: CloudListing, @unchecked Sendable {
     deinit { stop() }
     var pid: Int32? { process?.processIdentifier }
 
-    public func sessions() throws -> CloudList {
+    public func sessions(also ids: [String]) throws -> CloudList {
         do {
             let fresh = process?.isRunning != true || asked > 500   // a fresh one now and then, so an updated claude is picked up
             if fresh { try start() }
-            let answer: [String: Any]
+            var answer: [String: Any]
             do { answer = try ask("list_cloud_sessions") } catch let error as ClaudeProgramError where !fresh && error.reason == "stopped" {
                 try start()   // it had stopped since the last look
                 answer = try ask("list_cloud_sessions")
             }
+            if answer["reason"] as? String == "not_signed_in" { throw SignedOut() }
             guard answer["status"] as? String == "ok", let rows = answer["sessions"] as? [[String: Any]] else {
                 throw ClaudeProgramError(reason: "no list")
             }
-            return CloudList(rows: rows.compactMap(Self.session), whole: answer["truncated"] as? Bool != true)
+            var list = CloudList(rows: rows.compactMap(Self.session), whole: answer["truncated"] as? Bool != true)
+            for id in ids where !list.rows.contains(where: { $0.id == id }) {
+                // One that can't be read now is left out, and the rest still counts.
+                do { answer = try ask("get_cloud_session", about: id) } catch let error as ClaudeProgramError where error.reason == "refused" { continue }
+                if let row = (answer["session"] as? [String: Any]).flatMap(Self.session) { list.rows.append(row) }
+                if answer["reason"] as? String == "not_found" { list.gone.insert(id) }
+            }
+            return list
         } catch {
             stop()
             throw error
@@ -97,10 +123,10 @@ public final class ClaudeProgram: CloudListing, @unchecked Sendable {
         _ = try ask("initialize")
     }
 
-    private func ask(_ what: String) throws -> [String: Any] {
+    private func ask(_ what: String, about session: String? = nil) throws -> [String: Any] {
         asked += 1
         let id = "loose-ends-\(asked)", until = Date().addingTimeInterval(timeout)
-        let request = ["type": "control_request", "request_id": id, "request": ["subtype": what]] as [String: Any]
+        let request = ["type": "control_request", "request_id": id, "request": ["subtype": what].merging(session.map { ["session_id": $0] } ?? [:]) { $1 }] as [String: Any]
         guard let input else { throw ClaudeProgramError(reason: "stopped") }
         let text = try JSONSerialization.data(withJSONObject: request, options: .sortedKeys) + Data("\n".utf8)
         do { try input.write(contentsOf: text) } catch { throw ClaudeProgramError(reason: "stopped") }
@@ -134,12 +160,15 @@ public final class ClaudeProgram: CloudListing, @unchecked Sendable {
 
     private static func session(_ row: [String: Any]) -> CloudSession? {
         guard let id = row["id"] as? String, !id.isEmpty, let last = (row["last_event_at"] as? String).flatMap(date) else { return nil }
-        let summary = row["summary"] as? [String: Any]
+        let summary = row["summary"] as? [String: Any], tags = row["tags"] as? [String] ?? [], made = "config:hearth-made-for-project:"
         return CloudSession(id: id, title: row["title"] as? String ?? "", status: row["status"] as? String ?? "",
                             active: row["lifecycle_status"] as? String != "archived" && row["status"] as? String != "archived",
                             kind: row["environment_kind"] as? String, last: last,
                             ending: summary?["status_category"] as? String,
-                            asks: summary?["needs_action"] as? String ?? summary?["status_detail"] as? String)
+                            asks: summary?["needs_action"] as? String ?? summary?["status_detail"] as? String,
+                            project: tags.first { $0.hasPrefix(made) }.map { String($0.dropFirst(made.count)) }, leads: tags.contains("hearth-overview"),
+                            detail: summary?["status_detail"] as? String, repository: (row["repository"] as? [String: Any])?["name"] as? String,
+                            branch: row["current_branch"] as? String ?? row["branch"] as? String, model: row["model"] as? String)
     }
 
     private static func date(_ text: String) -> Date? {

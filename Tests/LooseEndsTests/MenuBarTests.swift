@@ -26,6 +26,22 @@ final class MenuBarTests: XCTestCase {
             menu.performActionForItem(at: index)
         }
     }
+    @MainActor func testAProjectCanBeFollowedOnlyWhileCloudSessionsShow() throws {
+        let bar = MenuBar(), menu = NSMenu()
+        var on = false, asked = 0
+        bar.cloudShown = { on }; bar.onFollow = { asked += 1 }
+        bar.menuNeedsUpdate(menu)
+        XCTAssertNil(try XCTUnwrap(menu.item(withTitle: "Follow a Claude Project…")).action)
+        on = true
+        bar.menuNeedsUpdate(menu); menu.performActionForItem(at: menu.indexOfItem(withTitle: "Follow a Claude Project…"))
+        XCTAssertEqual(asked, 1)
+    }
+    func testTheListOfFollowedSessionsCanBeEditedAndPastedInto() {
+        let text = followedText(["session_01ExampleLead", "session_01ExampleOther"], ["session_01ExampleLead": "Garden"])
+        XCTAssertEqual(text, "session_01ExampleLead  Garden\nsession_01ExampleOther  (not found)\n")
+        XCTAssertEqual(cloudSessionIDs(in: text + "cse_01ExampleNew"), ["session_01ExampleLead", "session_01ExampleOther", "session_01ExampleNew"])
+        XCTAssertEqual(followedText([], [:]), "")
+    }
     @MainActor func testAShortcutThatIsTakenIsNotPromised() throws {
         let bar = MenuBar(), menu = NSMenu()
         bar.menuNeedsUpdate(menu)

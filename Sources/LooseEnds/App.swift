@@ -68,6 +68,11 @@ import LooseEndsCore
             UserDefaults.standard.set(on, forKey: "cloud")
             self?.feed?.show(cloud: on)
         }
+        bar.onFollow = { [weak self] in
+            guard let self, let ids = askWhatToFollow(UserDefaults.standard.stringArray(forKey: "followed") ?? [], feed?.followedNames ?? [:]) else { return }
+            UserDefaults.standard.set(ids, forKey: "followed")
+            feed?.follow(ids)
+        }
         bar.taken = { [weak self] in [("J", self?.jumpKey), ("L", self?.hideKey)].filter { $0.1?.works == false }.map(\.0) }
         if settings.bool(forKey: "notify") { notify(true, asked: false) }
         ledge.change { $0.on = settings.bool(forKey: "ledge") }
@@ -75,7 +80,8 @@ import LooseEndsCore
 
         do {
             let folder = home.appendingPathComponent("Library/Application Support/Loose Ends")
-            feed = try Feed(store: folder.appendingPathComponent("store.sqlite"), home: home, cloud: settings.bool(forKey: "cloud"))
+            feed = try Feed(store: folder.appendingPathComponent("store.sqlite"), home: home, cloud: settings.bool(forKey: "cloud"),
+                            followed: settings.stringArray(forKey: "followed") ?? [])
             feed?.start { [weak self] in self?.show($0) }
             feed?.claude(inFront: NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeApp)
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -139,10 +145,10 @@ import LooseEndsCore
     private func known(_ key: SessionKey) -> Row? { snapshot?.sessions.first { $0.key == key } }
     private func open(_ key: SessionKey) {
         guard let row = known(key) else { return }
-        let info = SessionInfo(key: key, title: row.title, folder: "", inTerminal: row.inTerminal), sessions = ClaudeSessions(home: home)
+        let info = SessionInfo(key: key, title: row.title, folder: "", inTerminal: row.inTerminal), project = row.project, sessions = ClaudeSessions(home: home)
         // Finding where a stopped session lives can mean reading many files, so not on the main thread.
         Task {
-            let place = await Task.detached(priority: .userInitiated) { opening(for: info, claude: sessions) }.value
+            let place = await Task.detached(priority: .userInitiated) { opening(for: info, project: project, claude: sessions) }.value
             LooseEnds.open(place)
         }
     }
@@ -199,7 +205,10 @@ import LooseEndsCore
         }
         add("Loose Ends", [NSMenuItem(title: "Hide Loose Ends", action: #selector(NSApplication.hide), keyEquivalent: "h"), .separator(),
                            NSMenuItem(title: "Quit Loose Ends", action: #selector(NSApplication.terminate), keyEquivalent: "q")])
-        add("Edit", [NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")])
+        add("Edit", [NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"),
+                     NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
+                     NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"),
+                     NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")])
         add("Window", [NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize), keyEquivalent: "m"),
                        NSMenuItem(title: "Close", action: #selector(NSWindow.performClose), keyEquivalent: "w")])
         return main

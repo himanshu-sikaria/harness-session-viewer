@@ -19,6 +19,8 @@ public final class Store {
     private var past: [SessionKey: Past] = [:]
     private var refused: [SessionKey: [Date]] = [:]
     private var shut: [SessionKey: Date] = [:]
+    /// The sessions a tool still had when it last said so.
+    public private(set) var present: [Tool: Set<SessionKey>] = [:]
 
     /// One session's events, oldest first, and the same by source.
     private struct Past {
@@ -64,11 +66,16 @@ public final class Store {
         try db.run("DROP TABLE IF EXISTS cursors")   // an earlier version filled it, and nothing read it
         try db.run("CREATE TABLE IF NOT EXISTS not_now (tool TEXT, id TEXT, at REAL)")
         try db.run("CREATE TABLE IF NOT EXISTS closed (tool TEXT, id TEXT, at REAL, PRIMARY KEY (tool, id))")
+        try db.run("CREATE TABLE IF NOT EXISTS present (tool TEXT PRIMARY KEY, ids BLOB)")
         return db
     }
 
     private func load() throws {
-        infos = [:]; past = [:]; refused = [:]; shut = [:]
+        infos = [:]; past = [:]; refused = [:]; shut = [:]; present = [:]
+        for row in try db.run("SELECT tool, ids FROM present") {
+            guard let tool = row[0].text.flatMap(Tool.init(rawValue:)), let ids = row[1].blob.flatMap({ try? JSONDecoder().decode([String].self, from: $0) }) else { continue }
+            present[tool] = Set(ids.map { SessionKey(tool: tool, id: $0) })
+        }
         for row in try db.run("SELECT tool, id, title, folder, terminal FROM sessions") {
             if let key = key(row) { infos[key] = SessionInfo(key: key, title: row[2].text ?? "", folder: row[3].text ?? "", inTerminal: row[4].int == 1) }
         }
@@ -127,6 +134,12 @@ public final class Store {
 
     public func sessions() throws -> [SessionInfo] {
         infos.values.sorted { ($0.key.tool.rawValue, $0.key.id) < ($1.key.tool.rawValue, $1.key.id) }
+    }
+
+    public func setPresent(_ keys: Set<SessionKey>, for tool: Tool) throws {
+        guard present[tool] != keys else { return }
+        try db.run("INSERT OR REPLACE INTO present VALUES (?, ?)", [.text(tool.rawValue), .blob(try JSONEncoder().encode(keys.map(\.id).sorted()))])
+        present[tool] = keys
     }
 
     public func setNotNow(_ key: SessionKey, at: Date) throws {

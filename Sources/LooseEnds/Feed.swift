@@ -9,10 +9,11 @@ final class Feed: @unchecked Sendable {
 
     private let cloudReader: CloudReader
 
-    init(store: URL, home: URL, cloud: Bool) throws {
+    init(store: URL, home: URL, cloud: Bool, followed: [String]) throws {
         cloudReader = CloudReader(home: home)
         collector = Collector(readers: [ClaudeReader(home: home), cloudReader, CodexReader(home: home), AntigravityReader(home: home)], store: try Store(url: store))
         cloudReader.onNew = { [weak collector] in collector?.readNow(.cloud) }
+        cloudReader.followed = followed
         show(cloud: cloud)
     }
 
@@ -22,6 +23,8 @@ final class Feed: @unchecked Sendable {
         collector.show(.cloud, cloud)
     }
 
+    var followedNames: [String: String] { cloudReader.names }
+    func follow(_ ids: [String]) { cloudReader.followed = ids }
     func cloud(waits: Bool) { cloudReader.waits = waits }
     func claude(inFront: Bool) { cloudReader.claudeInFront = inFront }
 

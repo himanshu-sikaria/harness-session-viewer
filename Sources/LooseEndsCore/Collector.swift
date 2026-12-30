@@ -33,6 +33,7 @@ public final class Collector: @unchecked Sendable {
     private var _questions: [SessionKey: String] = [:]
     private var _alive: [SessionKey: Bool] = [:]
     private var _progress: [SessionKey: TaskCount] = [:]
+    private var _details: [SessionKey: Details] = [:]
     private var _endings: [SessionKey: Ending] = [:]
     private var _present: [Tool: Set<SessionKey>] = [:]
 
@@ -45,6 +46,7 @@ public final class Collector: @unchecked Sendable {
         self.store = store
         self.every = every
         self.retries = retries
+        _present = store.present   // so what was gone doesn't come back until a tool has been asked again
     }
 
     deinit { stopWatching() }
@@ -53,6 +55,7 @@ public final class Collector: @unchecked Sendable {
     /// The latest question's words, kept in memory only.
     public func question(for key: SessionKey) -> String? { lock.withLock { _questions[key] } }
     public func progress(for key: SessionKey) -> TaskCount? { lock.withLock { _progress[key] } }
+    public func details(for key: SessionKey) -> Details? { lock.withLock { _details[key] } }
     public func alive(for key: SessionKey) -> Bool? { lock.withLock { _alive[key] } }
 
     /// Loads the last 40 minutes, then the day, then the days before it, in case a question is still open from then.
@@ -96,7 +99,7 @@ public final class Collector: @unchecked Sendable {
         let closed = try store.closed(), (present, endings) = lock.withLock { (_present, _endings) }
         let inputs = try store.sessions().filter { !hidden.contains($0.key.tool) && present[$0.key.tool]?.contains($0.key) != false }.map { info in
             SessionInput(info: info, events: events[info.key] ?? [], notNow: try store.notNow(info.key),
-                         alive: alive(for: info.key), question: question(for: info.key), closed: closed[info.key], progress: progress(for: info.key), ending: endings[info.key])
+                         alive: alive(for: info.key), question: question(for: info.key), closed: closed[info.key], progress: progress(for: info.key), ending: endings[info.key], details: details(for: info.key))
         }
         return makeSnapshot(inputs, problems: problems, now: now)
     }
@@ -168,6 +171,9 @@ public final class Collector: @unchecked Sendable {
             let batch: Batch
             do { batch = try attempt() } catch { Thread.sleep(forTimeInterval: 0.05); batch = try attempt() }
             try store.save(sessions: batch.sessions, events: batch.events)
+            // A tool that can't tell what is gone still shows what is there.
+            let present = batch.present ?? store.present[tool]?.union(batch.sessions.map(\.key))
+            if let present { try store.setPresent(present, for: tool) }
             // Only now is it safe to move on from these rows.
             cursors[tool, default: [:]].merge(batch.cursors) { $1 }
             failures[tool] = nil
@@ -175,16 +181,17 @@ public final class Collector: @unchecked Sendable {
                 _problems[tool] = nil
                 for (key, asked) in batch.questions { _questions[key] = asked.last?.text }
                 _progress.merge(batch.progress) { $1 }
+                _details.merge(batch.details) { $1 }
                 _alive = _alive.filter { $0.key.tool != tool }.merging(batch.alive) { $1 }
                 _endings = _endings.filter { $0.key.tool != tool }.merging(batch.endings) { $1 }
-                _present[tool] = batch.present
+                _present[tool] = present
             }
         } catch {
             let count = failures[tool]?.count ?? 0
             failures[tool] = (count + 1, now.addingTimeInterval(retries[min(count, retries.count - 1)]))
             // A tool that isn't installed has none of its folders, and that is no problem.
             let installed = reader.roots.isEmpty || reader.roots.contains { FileManager.default.fileExists(atPath: $0.path) }
-            lock.withLock { _problems[tool] = installed ? "Can't read \(tool.name) right now" : nil }
+            lock.withLock { _problems[tool] = (error as? SignedOut)?.says ?? (installed ? "Can't read \(tool.name) right now" : nil) }
         }
     }
 

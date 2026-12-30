@@ -18,6 +18,7 @@ public final class CodexReader: SessionReader {
     /// Threads whose latest turn is still going.
     private var busy: [String: Bool] = [:]
     private var closed: [String: Date] = [:]
+    private var details: [String: Details] = [:]
 
     /// macOS has no zstd of its own. Homebrew's place depends on the kind of Mac.
     public static func zstd(in places: [URL] = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/opt/local/bin/zstd"].map(URL.init(fileURLWithPath:))) -> URL? {
@@ -129,14 +130,20 @@ public final class CodexReader: SessionReader {
         let key = SessionKey(tool: .codex, id: thread.id)
         let fresh = cursors[thread.log.path] == nil && cursors[thread.log.path + ".zst"] == nil
         batch.sessions.append(SessionInfo(key: key, title: thread.title, folder: thread.folder, inTerminal: thread.inTerminal))
-        if fresh { waiting[thread.id] = nil; busy[thread.id] = nil }
+        if fresh { waiting[thread.id] = nil; busy[thread.id] = nil; details[thread.id] = nil }
         if let rows = rows(thread.log, since: since, cursors: cursors, into: &batch) {
             for row in rows {
                 var question: String?
-                if let progress = Self.progress(row["payload"] as? [String: Any]) { batch.progress[key] = progress }
+                if let plan = Self.plan(row["payload"] as? [String: Any]) {
+                    batch.progress[key] = TaskCount(done: plan.filter { $0["status"] as? String == "completed" }.count, total: plan.count)
+                    details[thread.id, default: Details()].step = plan.first { $0["status"] as? String == "in_progress" }?["step"] as? String
+                    details[thread.id]?.next = plan.first { $0["status"] as? String == "pending" }?["step"] as? String
+                }
                 switch (row["payload"] as? [String: Any])?["type"] as? String {
-                case "task_started": busy[thread.id] = true
-                case "task_complete", "turn_aborted": busy[thread.id] = false
+                case "task_started": busy[thread.id] = true; details[thread.id]?.latest = nil
+                case "task_complete", "turn_aborted":
+                    busy[thread.id] = false
+                    details[thread.id, default: Details()].latest = ((row["payload"] as? [String: Any])?["last_agent_message"] as? String).flatMap(firstLine)
                 default: break
                 }
                 guard let at = time(row), let payload = row["payload"] as? [String: Any],
@@ -144,6 +151,7 @@ public final class CodexReader: SessionReader {
                 if let question { batch.questions[key, default: []].append(Asked(at: at, text: question)) }
                 batch.events.append(SessionEvent(key: key, at: at, kind: found.kind, source: found.source))
             }
+            batch.details[key] = details[thread.id]
         } else {
             batch.events.append(SessionEvent(key: key, at: thread.updated, kind: .turnEnded(asks: nil), source: "updated"))
         }
@@ -159,10 +167,10 @@ public final class CodexReader: SessionReader {
         now.timeIntervalSince(max(thread.updated, modified(thread.log) ?? .distantPast)) > 30 * 60
     }
 
-    private static func progress(_ payload: [String: Any]?) -> TaskCount? {
+    private static func plan(_ payload: [String: Any]?) -> [[String: Any]]? {
         guard payload?["type"] as? String == "function_call", payload?["name"] as? String == "update_plan", let text = payload?["arguments"] as? String,
               let arguments = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let plan = arguments["plan"] as? [[String: Any]] else { return nil }
-        return TaskCount(done: plan.filter { $0["status"] as? String == "completed" }.count, total: plan.count)
+        return plan
     }
 
     private func event(_ type: String?, _ payload: [String: Any], thread: String, question: inout String?) -> (kind: EventKind, source: String)? {
