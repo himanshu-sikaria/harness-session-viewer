@@ -61,6 +61,52 @@ final class CollectorTests: XCTestCase {
         XCTAssertEqual(collector.alive(for: SessionKey(tool: .claude, id: "s")), true)
     }
 
+    func testWorkAProjectDoesOnThisMacShowsOnTheProject() throws {
+        let mac = StubReader(.claude), cloud = StubReader(.cloud), store = try Store(url: file)
+        let local = SessionKey(tool: .claude, id: "s"), project = SessionKey(tool: .cloud, id: "chan_1"), now = Date()
+        var here = batch(.claude); here.sessions[0].title = "explore"; here.progress[local] = TaskCount(done: 1, total: 4)
+        here.events = [SessionEvent(key: local, at: now.addingTimeInterval(-20), kind: .turnStarted(byUser: true), source: "a"), SessionEvent(key: local, at: now.addingTimeInterval(-10), kind: .step(.app), source: "b")]
+        var details = Details(); details.inProject = true; details.cloud = "session_t"; details.latest = "Record the demo"; details.step = "Film it"; here.details[local] = details
+        mac.result = .success(here)
+        var there = Batch(); there.present = [project]; there.sessions = [SessionInfo(key: project, title: "Garden", folder: "Claude project", inTerminal: false)]
+        there.events = [SessionEvent(key: project, at: now.addingTimeInterval(-30), kind: .turnStarted(byUser: false), source: "c")]; there.alive[project] = true
+        var whole = Details(); whole.project = "chan_1"; there.details[project] = whole
+        cloud.result = .success(there)
+        let collector = Collector(readers: [mac, cloud], store: store, every: 0.05)
+        @Sendable func rows() -> [Row] { (try? collector.snapshot().sessions) ?? [] }
+        func wait(_ why: String, until done: @escaping @Sendable ([Row]) -> Bool) {
+            let reached = expectation(description: why); reached.assertForOverFulfill = false
+            @Sendable func check() { collector.later(0.02) { if done(rows()) { reached.fulfill() } else { check() } } }
+            check(); self.wait(for: [reached], timeout: 5)
+        }
+        collector.start {}
+        wait("the project alone, while nobody knows yet whose work it is") { $0.map(\.title) == ["Garden"] && $0[0].progress == nil }
+        whole.members = ["session_t"]; there.details[project] = whole; cloud.result = .success(there)
+        wait("then with what goes on here") { $0.map(\.title) == ["Garden"] && $0[0].progress == TaskCount(done: 1, total: 4) }
+        collector.later(0) {
+            let row = rows()[0]; XCTAssertEqual(row.status, "Using an app"); XCTAssertEqual(row.lines.map(\.text), ["Film it", "Record the demo"])
+        }
+        collector.show(.cloud, false)
+        wait("with the cloud off, what runs here still shows") { $0.map(\.title) == ["explore"] }
+        collector.stop()
+    }
+
+    func testAProjectsWorkThatNobodyClaimsShowsAfterAWhile() throws {
+        let mac = StubReader(.claude), cloud = StubReader(.cloud); var here = batch(.claude), details = Details(); details.inProject = true
+        here.details[SessionKey(tool: .claude, id: "s")] = details; mac.result = .success(here)
+        let collector = Collector(readers: [mac, cloud], store: try Store(url: file)); run(collector) { mac.reads.count >= 2 }; collector.stop()
+        XCTAssertEqual(try collector.snapshot().sessions.count, 0); XCTAssertEqual(try collector.snapshot(now: Date().addingTimeInterval(200)).sessions.count, 1)
+    }
+
+    func testAProjectClosedUnderItsChatsIdStaysClosed() throws {
+        let cloud = StubReader(.cloud), store = try Store(url: file), project = SessionKey(tool: .cloud, id: "s")
+        var there = batch(.cloud), details = Details(); details.members = ["session_t"]; there.details[project] = details; cloud.result = .success(there)
+        try store.setClosed(SessionKey(tool: .cloud, id: "session_t"), at: Date())
+        let collector = Collector(readers: [cloud], store: store); run(collector) { cloud.reads.count >= 2 }; collector.stop()
+        let snapshot = try collector.snapshot(); XCTAssertEqual(snapshot.sessions.count, 0); XCTAssertEqual(snapshot.hidden, 1)
+        XCTAssertNotNil(try Store(url: file).closed()[project], "and the next start knows it at once")
+    }
+
     func testSaysHowToSignInAgain() throws {
         let cloud = StubReader(.cloud); cloud.result = .failure(SignedOut())
         let collector = Collector(readers: [cloud], store: try Store(url: file))

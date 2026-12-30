@@ -6,6 +6,7 @@ public final class ClaudeReader: SessionReader {
 
     private let projects: URL
     private let live: URL
+    private let records: URL
     private let startedAt: (Int32) -> Date?
 
     private struct Task { var name: String?, status = "pending" }
@@ -28,11 +29,14 @@ public final class ClaudeReader: SessionReader {
         var progress: TaskCount { TaskCount(done: list.filter { $0.status == "completed" }.count, total: list.count) }
         var latest: String?, recap: String?
         var branch: String?, model: String?
+        var inProject = false, cloud: String?   // it does a Claude project's work, and what the cloud calls it
+        var sought = false   // that name was looked for in the app's records
         var helpers: [String] = []   // what the running ones were asked to do
         var details: Details {
             var all = Details()
             all.step = list.first { $0.status == "in_progress" }?.name; all.next = list.first { $0.status == "pending" }?.name
             all.latest = latest; all.branch = branch; all.model = model
+            all.inProject = inProject; all.cloud = cloud
             all.parts = helpers.map { Line(name: "Helper", text: $0) }
             return all
         }
@@ -48,6 +52,7 @@ public final class ClaudeReader: SessionReader {
     public init(home: URL, startedAt: @escaping (Int32) -> Date? = processStart) {
         projects = home.appendingPathComponent(".claude/projects")
         live = home.appendingPathComponent(".claude/sessions")
+        records = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
         self.startedAt = startedAt
     }
 
@@ -105,6 +110,7 @@ public final class ClaudeReader: SessionReader {
             known.folder = row["cwd"] as? String ?? known.folder
             known.entrypoint = row["entrypoint"] as? String ?? known.entrypoint
             known.branch = row["gitBranch"] as? String ?? known.branch
+            known.inProject = row["projectsSession"] as? Bool ?? known.inProject
             known.lastRow = max(known.lastRow ?? at, at)
             var position = 0
             func add(_ kind: EventKind) {
@@ -345,6 +351,17 @@ public final class ClaudeReader: SessionReader {
         return (fields["finished"] as? Bool == true, (fields["description"] as? String).flatMap(firstLine))
     }
 
+    /// What the cloud calls a session that has stopped, as the desktop app wrote it down. That can mean reading many files, so it is asked once.
+    private func recorded(_ id: String) -> String? {
+        guard let walk = FileManager.default.enumerator(at: records, includingPropertiesForKeys: nil) else { return nil }
+        for case let file as URL in walk where file.lastPathComponent.hasPrefix("local_") && file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file), data.range(of: Data(id.utf8)) != nil,
+                  let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any], fields["cliSessionId"] as? String == id else { continue }
+            return (fields["bridgeSessionIds"] as? [String])?.last.flatMap { cloudSessionIDs(in: $0).first }
+        }
+        return nil
+    }
+
     // MARK: Is it still running?
 
     /// What `waitingFor` says when the agent can't go on without your permission. "dialog open" can be any menu you opened yourself.
@@ -356,6 +373,7 @@ public final class ClaudeReader: SessionReader {
         for entry in entries where entry.pathExtension == "json" {
             guard let data = try? Data(contentsOf: entry), let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = fields["sessionId"] as? String, let pid = fields["pid"] as? Int32, let began = startedAt(pid) else { continue }
+            if let name = (fields["bridgeSessionId"] as? String).flatMap({ cloudSessionIDs(in: $0).first }), memory[id] != nil { memory[id]!.cloud = name }
             let written = (fields["statusUpdatedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             // Left behind by a process that is gone: this number now belongs to another program.
             if let written, began > written.addingTimeInterval(2) { continue }
@@ -366,6 +384,10 @@ public final class ClaudeReader: SessionReader {
         for (id, known) in memory where !known.scripted {
             guard let last = known.lastRow else { continue }
             let key = SessionKey(tool: .claude, id: id)
+            if known.inProject {
+                if memory[id]!.cloud == nil, !known.sought { memory[id]!.sought = true; memory[id]!.cloud = recorded(id) }
+                if batch.details[key] != nil || memory[id]!.cloud != known.cloud || known.cloud != nil { batch.details[key] = memory[id]!.details }
+            }
             if let now = status[id] {
                 batch.alive[key] = known.helping || !(now.idle && now.updated >= last)
                 memory[id]?.closedAt = nil

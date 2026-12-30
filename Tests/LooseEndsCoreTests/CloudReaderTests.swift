@@ -321,7 +321,7 @@ final class CloudReaderTests: XCTestCase {
                        thread("busy", 0, status: "running", ending: nil), thread("stuck", 0, status: "requires_action", ending: nil)]
         for i in threads.indices { threads[i].project = chat.project }
         list.known = Dictionary(uniqueKeysWithValues: ([chat] + threads).map { ($0.id, $0) }); reader.followed = [chat.id] + threads.map(\.id)
-        let details = try look(0).details[lead]
+        let details = try look(0).details[SessionKey(tool: .cloud, id: "chan_0137EWfXHPPeDwCqkCAyqKNk")]
         XCTAssertEqual(details?.parts.map(\.name), Array(repeating: "Thread", count: 6))
         XCTAssertEqual(details?.parts.map { "\($0.text): \($0.note ?? "")" }, ["stuck: needs your permission", "busy: working", "asks: has a question", "review: ready for review", "failed: failed 40 min ago", "done: finished 1 h 30 min ago"])
         XCTAssertEqual(details?.latest, "Rules are posted"); XCTAssertEqual(details?.model, "Opus 5.6"); XCTAssertEqual(details?.project, "chan_0137EWfXHPPeDwCqkCAyqKNk")
@@ -350,7 +350,7 @@ final class CloudReaderTests: XCTestCase {
         func thread(_ id: String, _ title: String, last: Double, status: String = "idle", ending: String? = "completed", asks: String? = nil) -> CloudSession {
             var row = project("session_\(id)", title, last: last, status: status, ending: ending, asks: asks); row.project = "11111111-2222-4333-8444-555555555555"; return row
         }
-        let first = SessionKey(tool: .cloud, id: "session_t"); reader.followed = ["session_t", "session_u"]
+        let first = SessionKey(tool: .cloud, id: "chan_0137EWfXHPPeDwCqkCAyqKNk"); reader.followed = ["session_t", "session_u"]
         func see(_ minutes: Double, _ one: CloudSession, _ two: CloudSession) throws -> (Batch, Row?) {
             list.known = ["session_t": one, "session_u": two]
             let batch = try look(minutes); XCTAssertEqual(batch.present, [first]); XCTAssertEqual(names(batch), ["Compare paints | Claude project"])
@@ -442,9 +442,28 @@ final class CloudReaderTests: XCTestCase {
         let batch = try settle(1, [project]); XCTAssertEqual(names(batch), ["Garden | Claude project"]); XCTAssertEqual(batch.details[project]?.project, address, "a click opens it")
         info = batch.sessions.first; batch.events.forEach { events[$0.source] = $0; order.append($0.source) }; alive = batch.alive[project]; ending = batch.endings[project]
         let row = try XCTUnwrap(shown(1)); XCTAssertEqual(row.state, .yourTurn); XCTAssertEqual(row.status, "Opened 3 min ago, status not known yet")
-        var thread = self.project("session_t", "Compare paints", last: 3, status: "running", ending: nil); thread.project = "11111111-2222-4333-8444-555555555555"
+        // Its first thread works on someone's computer, in a folder that was linked to the project.
+        let garden = "11111111-2222-4333-8444-555555555555"
+        var thread = CloudSession(id: "session_t", title: "Compare paints", status: "running", active: true, kind: "bridge", last: at(-2.5), ending: nil, asks: nil, project: garden)
+        func same(_ minutes: Double, _ why: String, until done: (Batch) -> Bool) throws {
+            var batch = Batch(), blinks = 0
+            for _ in 0..<300 { batch = try reader.read(since: .distantPast, cursors: [:], now: at(minutes)); if done(batch) { break }; blinks += batch.sessions.count == 1 ? 0 : 1; Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertEqual(blinks, 0, "it never blinks")
+            XCTAssertTrue(done(batch), why); XCTAssertEqual(names(batch), ["Garden | Claude project"], why)
+            for event in batch.events where events.updateValue(event, forKey: event.source) == nil { order.append(event.source) }
+            alive = batch.alive[project]; ending = batch.endings[project]
+        }
         list.known = ["session_t": thread]; reader.followed = ["session_t"]
-        XCTAssertEqual(names(try settle(4, [SessionKey(tool: .cloud, id: "session_t")], always: 1)), ["Garden | Claude project"], "then the thread tells how it is doing")
+        try same(4, "the same character, now with its thread") { $0.details[project]?.members == ["session_t"] }
+        XCTAssertEqual(try shown(4)?.state, .working, "although it began before the page was last seen open")
+        var lead = chat(last: 5, status: "running", ending: nil); lead.project = garden; thread.last = at(5)
+        list.known = ["session_t": thread, "session_lead": lead]; reader.followed = ["session_t", "session_lead"]
+        for _ in 0..<300 { if try reader.read(since: .distantPast, cursors: [:], now: at(6)).details[project]?.members.count == 2 { break }; Thread.sleep(forTimeInterval: 0.01) }
+        let whole = try settle(6, [project], always: 1); XCTAssertEqual(names(whole), ["Garden \"Shed\" 1/2 | Claude project"], "and still the same once its chat is known")
+    }
+
+    func testARemoteControlSessionThatIsNoProjectsStaysAway() throws {
+        XCTAssertEqual(names(try look(0, row("running", last: 0, kind: "bridge"))), [], "it is on this Mac's own list")
     }
 
     func testAFindThatCannotBeReadYetIsTriedAgainForAWhile() throws {

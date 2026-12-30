@@ -60,7 +60,9 @@ public struct Row: Codable, Sendable {
 }
 
 public struct SessionInput {
-    let info: SessionInfo, events: [SessionEvent], notNow: [Date], alive: Bool?, question: String?
+    let info: SessionInfo
+    var events: [SessionEvent]
+    let notNow: [Date], alive: Bool?, question: String?
     /// When you took it off the list.
     var closed: Date? = nil
     var progress: TaskCount? = nil

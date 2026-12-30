@@ -224,17 +224,20 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
     /// Everything there is: the list, and what you follow.
     private var rows: [CloudSession] {
         let listed = latest ?? [], known = Set(listed.map(\.id))
-        return (listed + _followed.compactMap { found[$0] }.filter { !known.contains($0.id) }).filter { $0.active && $0.kind != "bridge" }
+        return (listed + _followed.compactMap { found[$0] }.filter { !known.contains($0.id) }).filter { $0.active && ($0.kind != "bridge" || $0.project != nil) }
     }
+    /// What a row is known by. A project goes by its own id from the first moment on, whichever of its sessions turn up later, so its character stays the same one.
+    private static func id(_ row: CloudSession) -> String { row.project.flatMap(projectID) ?? row.id }
 
     /// The same with one row for each project: its chat hands out the work, so its threads only say whether that work goes on.
     /// Until the chat is known, the first thread stands in for all of them.
     private func shown(_ now: Date) -> [CloudSession] {
         // One that couldn't be read yet may be the chat that a thread belongs to.
         let unsure = _followed.contains { found[$0] == nil && !gone.contains($0) && now.timeIntervalSince(tried[$0] ?? now) < Self.forgives }
-        let rows = rows, projects = Set(found.values.filter(\.leads).compactMap(\.project))
+        let rows = rows, projects = Set(rows.filter(\.leads).compactMap(\.project))
         return rows.compactMap { row in
             guard let id = row.project else { return row }
+            let unsure = unsure && projectID(id).flatMap { _projects[$0] } == nil   // one whose name is known needs no waiting
             let threads = rows.filter { $0.project == id && !$0.leads }
             if row.leads { return Self.withThreads(row, threads) }
             return projects.contains(id) || unsure || threads.first?.id != row.id ? nil : Self.standIn(row, threads)
@@ -259,11 +262,11 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
     }
 
     /// Projects that were opened while none of their sessions is known. All that can be said is their name and when that was.
-    private func unknown() -> [(id: String, name: String, at: Date)] {
+    private func unknown(besides shown: [CloudSession]) -> [(id: String, name: String, at: Date)] {
         guard latest != nil else { return [] }
         // A session that is still being looked up may be the project's, so a new one waits for that. One that shows already stays until then.
         let unsure = !maybe.isEmpty || _followed.contains { found[$0] == nil && !gone.contains($0) }
-        let known = Set(found.values.compactMap { $0.project.flatMap(projectID) })
+        let known = Set(shown.map(Self.id))
         let projects = opened.filter { !known.contains($0.key) && (!unsure || bare.contains($0.key)) }.compactMap { id, at in _projects[id].map { (id, $0, at) } }
         bare = Set(projects.map { $0.0 })
         return projects.sorted { $0.0 < $1.0 }
@@ -273,7 +276,7 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
         var details = Details()
         details.latest = row.detail.flatMap(firstLine); details.branch = row.branch; details.model = modelName(row.model)
         guard let id = row.project else { return details }
-        details.project = projectID(id)
+        details.project = projectID(id); details.members = Set(rows.filter { $0.project == id }.map(\.id))
         func rank(_ thread: CloudSession) -> Int { thread.status == "requires_action" ? 0 : Self.busy(thread) ? 1 : Self.asks(thread) ? 2 : 3 }
         let threads = rows.filter { $0.project == id && !$0.leads }.sorted { (rank($0), $1.last, $0.id) < (rank($1), $0.last, $1.id) }
         details.parts = threads.map { Line(name: "Thread", text: Self.name($0), note: Self.state($0, now)) }
@@ -312,24 +315,28 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
 
     private func batch(now: Date) -> Batch {
         var batch = Batch()
-        let rows = shown(now), unread = _followed.filter { found[$0] == nil && !gone.contains($0) }, unknown = unknown()
-        if latest != nil, whole { batch.present = Set((rows.map(\.id) + unread + unknown.map(\.id)).map { SessionKey(tool: .cloud, id: $0) }) }
+        let rows = shown(now), unread = _followed.filter { found[$0] == nil && !gone.contains($0) }, unknown = unknown(besides: rows)
+        // One that can't be read now may be any project's, so until then none of them is taken for gone.
+        if latest != nil, whole { batch.present = Set((rows.map(Self.id) + unread + (unread.isEmpty ? [] : _projects.keys.sorted()) + unknown.map(\.id)).map { SessionKey(tool: .cloud, id: $0) }) }
         for project in unknown where now.timeIntervalSince(project.at) < Collector.keeps {
-            let key = SessionKey(tool: .cloud, id: project.id), mark = Int64(project.at.timeIntervalSince1970 * 1000)
+            let key = SessionKey(tool: .cloud, id: project.id)
             batch.sessions.append(SessionInfo(key: key, title: project.name, folder: "Claude project", inTerminal: false))
             batch.details[key] = Details(); batch.details[key]!.project = project.id
             batch.alive[key] = false; batch.endings[key] = .unknown
-            batch.events.append(SessionEvent(key: key, at: project.at, kind: .turnEnded(asks: nil), source: "opened \(mark)"))
+            batch.events.append(SessionEvent(key: key, at: project.at, kind: .turnEnded(asks: nil), source: "opened"))
         }
         for row in rows where now.timeIntervalSince(row.last) < Collector.keeps {
-            let key = SessionKey(tool: .cloud, id: row.id), mark = Int64(row.last.timeIntervalSince1970 * 1000)
-            if moments[row.id]?.mark != mark { moments[row.id] = (mark, min(row.last, now)) }
-            let last = moments[row.id]!.at
+            let id = Self.id(row), key = SessionKey(tool: .cloud, id: id), mark = Int64(row.last.timeIntervalSince1970 * 1000)
+            if moments[id]?.mark != mark { moments[id] = (mark, min(row.last, now)) }
+            let last = moments[id]!.at
             func add(_ kind: EventKind, _ source: String, at: Date) { batch.events.append(SessionEvent(key: key, at: at, kind: kind, source: source)) }
             batch.sessions.append(SessionInfo(key: key, title: title(row), folder: row.project == nil ? row.repository ?? "" : "Claude project", inTerminal: false))
             batch.details[key] = details(row, now)
             batch.alive[key] = Self.busy(row)
             batch.endings[key] = row.status == "failed" ? .failed : row.ending == "review_ready" ? .toReview : nil
+
+            // Having been opened ends no turn, so that goes once there is more to tell.
+            if key.id != row.id { add(.askClosed(id: "opened"), "opened", at: Date(timeIntervalSinceReferenceDate: 0)) }
 
             // The same moment always gives the same events, so looking twice changes nothing.
             func settle(_ source: String, at: Date) {
@@ -338,18 +345,18 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
             }
             switch row.status {
             case "running", "pending":
-                let began = turns[row.id] ?? last, turn = Int64(began.timeIntervalSince1970 * 1000)
-                turns[row.id] = began
+                let began = turns[id] ?? last, turn = Int64(began.timeIntervalSince1970 * 1000)
+                turns[id] = began
                 settle("turn \(turn)", at: began)
                 add(.turnStarted(byUser: false), "turn \(turn)", at: began)
                 // A sign of life every ten minutes, so a long turn isn't taken for silence.
                 add(.turnStarted(byUser: false), "turn \(turn) goes on \(Int(last.timeIntervalSince(began) / 600))", at: last)
             case "requires_action":
-                turns[row.id] = nil
+                turns[id] = nil
                 add(.askClosed(id: "question"), "prompt \(mark) answered", at: last)
                 add(.askOpened(.permission, id: "prompt"), "prompt \(mark)", at: last)
             default:
-                turns[row.id] = nil
+                turns[id] = nil
                 settle("end \(mark)", at: last)
                 let asks = Self.asks(row)
                 add(asks ? .askOpened(.endedWithQuestion, id: "question") : .turnEnded(asks: nil), "end \(mark)", at: last)

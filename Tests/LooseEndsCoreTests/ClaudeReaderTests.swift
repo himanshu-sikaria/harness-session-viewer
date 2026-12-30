@@ -65,6 +65,27 @@ final class ClaudeReaderTests: XCTestCase {
     }
     private func kinds(_ batch: Batch) -> [EventKind] { batch.events.map(\.kind) }
 
+    // MARK: A project's work on this Mac
+
+    func testASessionThatWorksForAProjectSaysSoAndWhatTheCloudCallsIt() throws {
+        user(0); XCTAssertEqual(try read().details[key]?.inProject, false)
+        user(1, "Go on", ["projectsSession": true]); try live()
+        let pid = home.appendingPathComponent(".claude/sessions/77.json")
+        var fields = try JSONSerialization.jsonObject(with: Data(contentsOf: pid)) as! [String: Any]; fields["bridgeSessionId"] = "session_01ExampleOne"
+        try JSONSerialization.data(withJSONObject: fields).write(to: pid)
+        XCTAssertEqual(try read().details[key]?.inProject, true); XCTAssertEqual(try read().details[key]?.cloud, "session_01ExampleOne")
+        try FileManager.default.removeItem(at: pid); XCTAssertEqual(try read().details[key]?.cloud, "session_01ExampleOne", "still, once it has stopped")
+    }
+
+    func testAStoppedSessionsCloudNameComesFromTheAppsRecord() throws {
+        let record = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions/a/b/local_1.json")
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["cliSessionId": id, "bridgeSessionIds": ["cse_01ExampleOne"]]).write(to: record)
+        running = []; try live()
+        user(0); XCTAssertNil(try read().details[key]?.cloud, "one that is no project's isn't looked up")
+        user(1, "Go on", ["projectsSession": true]); XCTAssertEqual(try read().details[key]?.cloud, "session_01ExampleOne")
+    }
+
     // MARK: Found in review
 
     func testASessionClosedTwiceIsClosedBothTimes() throws {

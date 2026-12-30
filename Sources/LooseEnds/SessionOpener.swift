@@ -56,10 +56,8 @@ func opening(for info: SessionInfo, project: String? = nil, claude: ClaudeSessio
         }
         return .app(bundleID: claudeApp)
     case .cloud:
+        if let project, project.hasPrefix("chan_"), safe(project) { return projectPage(project) }
         guard id.hasPrefix("session_"), safe(id) else { return .app(bundleID: claudeApp) }
-        if let project, project.hasPrefix("chan_"), safe(project) {
-            return projectPage(project)
-        }
         return .link(URL(string: "claude://code/\(id)")!, otherwise: URL(string: "https://claude.ai/code/\(id)")!)
     case .codex:
         if info.inTerminal { return .terminal(pid: nil) }

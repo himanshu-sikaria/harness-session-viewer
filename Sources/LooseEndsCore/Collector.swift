@@ -12,6 +12,9 @@ extension Tool {
 public final class Collector: @unchecked Sendable {
     /// Four days, so a question from Friday is still there on Monday.
     static let keeps: TimeInterval = 96 * 3600
+    /// How long a project's session on this Mac may take to turn up in the cloud before it shows by itself.
+    private static let unclaimed: TimeInterval = 180
+    private let began = Date()
     private let readers: [SessionReader]
     private let store: Store
     private let every: TimeInterval
@@ -97,9 +100,38 @@ public final class Collector: @unchecked Sendable {
     public func snapshot(now: Date = Date()) throws -> Snapshot {
         let events = try store.events(since: now.addingTimeInterval(-Self.keeps))
         let closed = try store.closed(), (present, endings) = lock.withLock { (_present, _endings) }
-        let inputs = try store.sessions().filter { !hidden.contains($0.key.tool) && present[$0.key.tool]?.contains($0.key) != false }.map { info in
-            SessionInput(info: info, events: events[info.key] ?? [], notNow: try store.notNow(info.key),
-                         alive: alive(for: info.key), question: question(for: info.key), closed: closed[info.key], progress: progress(for: info.key), ending: endings[info.key], details: details(for: info.key))
+        let shown = try store.sessions().filter { !hidden.contains($0.key.tool) && present[$0.key.tool]?.contains($0.key) != false }
+        // What a project does on this Mac shows on the project. It gets no character of its own, not even until the cloud has told whose it is.
+        var here: [SessionKey: SessionKey] = [:], hides: Set<SessionKey> = []
+        for info in shown where info.key.tool == .claude {
+            guard let details = details(for: info.key), details.cloud != nil || details.inProject else { continue }
+            if let name = details.cloud, let project = shown.first(where: { $0.key.tool == .cloud && self.details(for: $0.key)?.members.contains(name) == true }) {
+                hides.insert(info.key)
+                let last = { (key: SessionKey) in events[key]?.last?.at ?? .distantPast }
+                if here[project.key].map({ last($0) < last(info.key) }) ?? true { here[project.key] = info.key }   // the one that did something last
+            } else if details.inProject, readers.contains(where: { $0.tool == .cloud }), !hidden.contains(.cloud), problems[.cloud] == nil,
+                      now.timeIntervalSince(max(began, events[info.key]?.first?.at ?? began)) < Self.unclaimed { hides.insert(info.key) }
+        }
+        /// A project used to be known by one of its sessions, so what you closed then stays closed.
+        func shut(_ key: SessionKey) -> Date? {
+            if let at = closed[key] { return at }
+            guard let at = details(for: key)?.members.compactMap({ closed[SessionKey(tool: key.tool, id: $0)] }).max() else { return nil }
+            try? store.setClosed(key, at: at)   // so the next start knows it before the cloud has answered
+            return at
+        }
+        let inputs = try shown.filter { !hides.contains($0.key) }.map { info in
+            var input = SessionInput(info: info, events: events[info.key] ?? [], notNow: try store.notNow(info.key),
+                                     alive: alive(for: info.key), question: question(for: info.key), closed: shut(info.key), progress: progress(for: info.key), ending: endings[info.key], details: details(for: info.key))
+            if let key = here[info.key], alive(for: key) == true, input.alive == true {
+                // The cloud says how the project is doing, and this Mac's own log what it is at.
+                input.events += (events[key] ?? []).filter { if case .step = $0.kind { true } else { false } }
+                input.progress = progress(for: key)
+                if let more = details(for: key), var all = input.details {
+                    all.step = more.step; all.next = more.next; all.latest = more.latest ?? all.latest; all.model = more.model ?? all.model
+                    input.details = all
+                }
+            }
+            return input
         }
         return makeSnapshot(inputs, problems: problems, now: now)
     }
