@@ -19,7 +19,10 @@ struct ProjectPage: Decodable {
     }
 }
 
-/// Reads the helper's file. Use it from one queue.
+/// What the helper wrote down about the sidebar, and about the threads on the open project's page.
+private struct ProjectList: Decodable { var states: [String: String], url: String?, groups: [String: Int]? }
+
+/// Reads the helper's files. Use it from one queue.
 public final class ProjectPages: @unchecked Sendable {
     private let file: URL
     private var last: Data?
@@ -32,6 +35,14 @@ public final class ProjectPages: @unchecked Sendable {
         var project = (try? JSONDecoder().decode(ProjectPage.self, from: data))?.project
         project?.at = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? .now
         return project
+    }
+    /// What the Claude app showed of its projects when they were last in sight.
+    func signs() -> ProjectSigns? {
+        let list = file.deletingLastPathComponent().appendingPathComponent("projects.json")
+        guard let data = try? Data(contentsOf: list), let found = try? JSONDecoder().decode(ProjectList.self, from: data),
+              let at = try? FileManager.default.attributesOfItem(atPath: list.path)[.modificationDate] as? Date else { return nil }
+        let open = ProjectPage(allowed: true, url: found.url, title: nil, links: nil).project?.id, groups = found.groups ?? [:]
+        return ProjectSigns(states: found.states, open: open, threads: open == nil || groups.isEmpty ? nil : groups, at: at)
     }
     /// Whether macOS lets the helper look, as far as is known.
     public static func allowed(_ file: URL) -> Bool? {

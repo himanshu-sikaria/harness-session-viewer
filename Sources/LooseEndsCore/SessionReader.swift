@@ -57,7 +57,11 @@ public struct Batch: Sendable {
 }
 
 /// `unknown`: nothing is known of its turns, only when someone had it open.
-public enum Ending: Sendable { case failed, toReview, unknown }
+public enum Ending: Sendable {
+    case failed, toReview
+    /// For a Claude project of which only this much is known. See `ProjectSign.Phase`.
+    case unknown, answered, lost, unread, idle
+}
 
 /// One tool's files. A reader remembers titles and open questions between reads,
 /// so use one instance from one queue.

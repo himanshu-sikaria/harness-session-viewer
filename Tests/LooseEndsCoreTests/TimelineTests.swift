@@ -141,6 +141,14 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(run(next, now: 7).state, .working)
         XCTAssertEqual(run(next + [(8, .turnEnded(asks: nil))], now: 9).state, .yourTurn)
     }
+    func testAHelperThatStartsAfterTheTurnEndedIsWaitedFor() {
+        let late = finished + [(6, .helperStarted(id: "a"))]
+        let busy = run(late, now: 8); XCTAssertEqual(busy.state, .working); XCTAssertEqual(busy.since, t(6)); XCTAssertTrue(busy.onHelpers)
+        let done = run(late + [(9, .helperEnded(id: "a"))], now: 10); XCTAssertEqual(done.state, .yourTurn); XCTAssertEqual(done.since, t(9))
+        XCTAssertEqual(run(late, alive: false, now: 8).state, .yourTurn, "nothing goes on in one that has stopped")
+        XCTAssertEqual(run(late, alive: nil, now: 60).state, .yourTurn, "and it isn't waited for forever")
+        XCTAssertEqual(run(asked + [(6, .helperStarted(id: "a"))], now: 8).state, .needsYou, "a question stays")
+    }
     func testAQuestionIsRedWhileHelpersRun() {
         XCTAssertEqual(run([(0, .turnStarted(byUser: true)), (1, .helperStarted(id: "a")), (3, .turnEnded(asks: .box))], now: 4).state, .needsYou)
     }

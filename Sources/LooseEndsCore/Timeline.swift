@@ -161,6 +161,8 @@ private struct Builder {
             let taken = Set(helpers.filter { $0.end == nil }.map(\.slot))
             helpers.append(Helper(id: id, start: at, end: nil, slot: (0...).first { !taken.contains($0) }!))
             running += 1
+            // One that starts when the turn seems over shows that work goes on.
+            if state == .yourTurn || state == .closed { held = true; enter(.working, at) }
         case .helperEnded(let id):
             if let i = helpers.lastIndex(where: { $0.id == id && $0.end == nil }) { endHelper(i, at) }
             if held, !underWay { held = false; enter(.yourTurn, at) }

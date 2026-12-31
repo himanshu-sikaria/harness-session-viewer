@@ -467,6 +467,95 @@ final class CloudReaderTests: XCTestCase {
         let whole = try settle(6, [project], always: 1); XCTAssertEqual(names(whole), ["Garden \"Shed\" 1/2 | Claude project"], "and still the same once its chat is known")
     }
 
+    /// What the Claude app shows of its projects, as the helper wrote it down.
+    private final class Sidebar: @unchecked Sendable {
+        private let lock = NSLock(); private var _signs: ProjectSigns?
+        var signs: ProjectSigns? { get { lock.withLock { _signs } } set { lock.withLock { _signs = newValue } } }
+    }
+    private let garden = "11111111-2222-4333-8444-555555555555", address = "chan_0137EWfXHPPeDwCqkCAyqKNk"
+
+    func testAProjectKnownByNameOnlySaysHowItIsDoing() throws {
+        let sidebar = Sidebar(), project = SessionKey(tool: .cloud, id: address)
+        reader = CloudReader(list: list, signs: { sidebar.signs }); reader.projects = [address: "Garden", "chan_other": "Shed"]; reader.on = true
+        func row(_ minutes: Double, _ label: String?, working: Int? = nil, _ want: String?) throws {
+            if let label { sidebar.signs = ProjectSigns(states: ["Garden": label, "Shed": "", "Someone": "Running"], open: working == nil ? nil : address, threads: working.map { ["Working": $0, "Idle": 1] }, at: at(minutes)) }
+            var got: Row?, parts: [Line] = []
+            for _ in 0..<300 {
+                let batch = try reader.read(since: .distantPast, cursors: [:], now: at(minutes))
+                if let details = batch.details[project] { XCTAssertEqual(details.project, address, "a click opens it") }
+                parts = batch.details[project]?.parts ?? []
+                XCTAssertLessThan(batch.sessions.count, 2, "a quiet project that nobody opened stays away")
+                for event in batch.events where events.updateValue(event, forKey: event.source) == nil { order.append(event.source) }
+                info = batch.sessions.first; alive = batch.alive[project]; ending = batch.endings[project]
+                got = info == nil ? nil : try shown(minutes)
+                if got?.status == want { break }; Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertEqual(got?.status, want); if working == 2 { XCTAssertEqual(parts, [Line(name: "Threads", text: "2 working, 1 idle")]) }
+            if want != nil { XCTAssertEqual(got?.title, "Garden") }
+        }
+        try row(0, "", nil)
+        try row(1, "Running", "Working")
+        try row(3, "", "Answered just now, threads may still work")
+        try row(5, "Running", working: 2, "Working")
+        try row(6, "", working: 2, "Working")
+        try row(9, "Unread messages", working: 0, "Finished just now")
+        try row(12, "", "Finished 3 min ago")
+        try row(13, "Needs input", "Waiting for you")
+        try row(14, "Running", "Working")
+        try row(30, nil, "Last seen working 16 min ago")
+        try row(31, "Running", "Working")
+    }
+
+    func testAKnownThreadThatIsDoneDoesNotFinishAProjectThatStillWorks() throws {
+        let sidebar = Sidebar(), project = SessionKey(tool: .cloud, id: address)
+        reader = CloudReader(list: list, signs: { sidebar.signs }); reader.projects = [address: "Garden"]; reader.followed = ["session_t"]; reader.on = true
+        list.known = ["session_t": CloudSession(id: "session_t", title: "Compare paints", status: "idle", active: true, kind: "anthropic_cloud", last: at(0), ending: "completed", asks: nil, project: garden)]
+        func state(_ minutes: Double, _ label: String, _ want: State, _ why: String) throws {
+            sidebar.signs = ProjectSigns(states: ["Garden": label], open: nil, threads: nil, at: at(minutes))
+            var got: State?
+            for _ in 0..<300 {
+                let batch = try reader.read(since: .distantPast, cursors: [:], now: at(minutes))
+                for event in batch.events where events.updateValue(event, forKey: event.source) == nil { order.append(event.source) }
+                info = batch.sessions.first; alive = batch.alive[project]; ending = batch.endings[project]
+                got = info == nil ? nil : try shown(minutes)?.state
+                if got == want { break }; Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertEqual(got, want, why)
+        }
+        try state(1, "", .yourTurn, "its only known thread is done")
+        try state(2, "Running", .working, "but another one works")
+        try state(4, "", .yourTurn, "and now that is done too")
+        try state(5, "Needs input", .needsYou, "it asks")
+    }
+
+    /// After a restart only the store knows what a project did before.
+    func testAQuietProjectKeepsItsHistoryAfterARestart() throws {
+        let project = SessionKey(tool: .cloud, id: address)
+        func after(_ before: [(Double, EventKind)], working: Int?, _ want: String, _ why: String) throws {
+            reader = CloudReader(list: list, signs: { [start, address] in ProjectSigns(states: ["Garden": ""], open: working == nil ? nil : address, threads: working.map { ["Working": $0, "Idle": 1] }, at: start) })
+            reader.projects = [address: "Garden", "chan_other": "Shed"]; reader.on = true
+            events = [:]; order = []; info = SessionInfo(key: project, title: "Garden", folder: "Claude project", inTerminal: false)
+            for (i, one) in before.enumerated() { events["old \(i)"] = SessionEvent(key: project, at: at(one.0), kind: one.1, source: "old \(i)"); order.append("old \(i)") }
+            var batch = Batch()
+            for _ in 0..<300 { batch = try reader.read(since: .distantPast, cursors: [:], now: at(1)); if batch.present == [project] { break }; Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertEqual(batch.present, [project], "\(why): it is still there, and one the app doesn't list isn't"); XCTAssertEqual(batch.sessions.count, 0, "one without a history stays away")
+            for event in batch.events where events.updateValue(event, forKey: event.source) == nil { order.append(event.source) }
+            alive = batch.alive[project]; ending = batch.endings[project]
+            XCTAssertEqual(batch.details[project]?.project, address, "a click opens it"); XCTAssertEqual(try shown(1)?.status, want, why)
+        }
+        let done: [(Double, EventKind)] = [(-9, .turnStarted(byUser: false)), (-4, .turnEnded(asks: nil))]
+        try after(done, working: 0, "Finished 5 min ago", "none of its threads works")
+        try after(done, working: nil, "Answered 5 min ago, threads may still work", "nobody has seen its threads")
+        try after([(-9, .turnStarted(byUser: false)), (-4, .askOpened(.endedWithQuestion, id: "question"))], working: 0, "Finished 1 min ago", "you answered it meanwhile")
+        try after([(-9, .turnStarted(byUser: false))], working: 0, "Finished 1 min ago", "it ended meanwhile")
+    }
+
+    func testTwoProjectsWithOneNameAreNotMixedUp() throws {
+        reader = CloudReader(list: list, signs: { [start] in ProjectSigns(states: ["Garden": "Running"], open: nil, threads: nil, at: start) }); reader.projects = [address: "Garden", "chan_other": "Garden"]; reader.on = true
+        try look(0)
+        for _ in 0..<10 { Thread.sleep(forTimeInterval: 0.01); XCTAssertEqual(try reader.read(since: .distantPast, cursors: [:], now: at(0)).sessions.count, 0) }
+    }
+
     func testARemoteControlSessionThatIsNoProjectsStaysAway() throws {
         XCTAssertEqual(names(try look(0, row("running", last: 0, kind: "bridge"))), [], "it is on this Mac's own list")
     }
@@ -475,7 +564,11 @@ final class CloudReaderTests: XCTestCase {
         let log = finder(); log.name("session_t")
         try look(0); XCTAssertEqual(list.also.last, ["session_t"]); try look(1); XCTAssertEqual(list.also.last, ["session_t"])
         list.known = ["session_t": project("session_t", "Compare paints", last: 0)]; try look(2); XCTAssertEqual(reader.followed, ["session_t"])
-        log.name("session_never"); try look(3); try look(8); try look(10); XCTAssertEqual(list.also.last?.contains("session_never"), false, "but not for good")
+        log.name("session_never")
+        // The log is read beside the list, so it can take one look more until it is asked about.
+        for _ in 0..<300 where !list.also.contains(where: { $0.contains("session_never") }) { _ = try reader.read(since: .distantPast, cursors: [:], now: at(3)); Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertEqual(list.also.last?.contains("session_never"), true)
+        try look(8); try look(10); XCTAssertEqual(list.also.last?.contains("session_never"), false, "but not for good")
     }
 
     func testAFindSurvivesAnOutage() throws {

@@ -168,6 +168,10 @@ private func status(_ line: Timeline, tool: Tool, place: StepKind?, helpers: Int
     switch line.state {
     case .needsYou: return seconds < 60 ? "Waiting for you" : "Waiting for you, \(time)"
     case .yourTurn where ending == .unknown: return "Opened \(ago), status not known yet"
+    case .yourTurn where ending == .answered: return "Answered \(ago), threads may still work"
+    case .yourTurn where ending == .lost: return "Last seen working \(ago)"
+    case .yourTurn where ending == .unread: return "Unread messages"
+    case .yourTurn where ending == .idle: return "No threads working"
     case .yourTurn: return ending == .failed ? "Failed \(ago)" : "Finished \(ago)" + (ending == .toReview ? ", ready for review" : "")
     case .closed: return "Closed \(ago)"
     case .working where line.onHelpers:

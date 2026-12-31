@@ -15,14 +15,14 @@ final class AntigravityReaderTests: XCTestCase {
         home = try temporaryFolder()
         try FileManager.default.createDirectory(at: root.appendingPathComponent("conversations"), withIntermediateDirectories: true)
         summaries = try SQLite(root.appendingPathComponent("conversation_summaries.db"), readOnly: false)
-        try summaries.run("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, parent_conversation_id TEXT, not_fully_idle NUMERIC, killed NUMERIC)")
+        try summaries.run("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, parent_conversation_id TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER)")
     }
     override func tearDown() { summaries = nil; steps = [:]; try? FileManager.default.removeItem(at: home) }
 
-    private func conversation(_ id: String = "main", title: String = "My chat", busy: Bool = false, killed: Bool = false, parent: String = "") throws {
+    private func conversation(_ id: String = "main", title: String = "My chat", busy: Bool = false, killed: Bool = false, parent: String = "", count: Int64 = 99) throws {
         try summaries.run("DELETE FROM conversation_summaries WHERE conversation_id = ?", [.text(id)])
-        try summaries.run("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)", [.text(id), .text(title),
-            .text(#"["file:///tmp/my%20project"]"#), .text(parent), .int(busy ? 1 : 0), .int(killed ? 1 : 0)])
+        try summaries.run("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)", [.text(id), .text(title),
+            .text(#"["file:///tmp/my%20project"]"#), .text(parent), .int(busy ? 1 : 0), .int(killed ? 1 : 0), .int(count)])
         guard steps[id] == nil else { return }
         steps[id] = try SQLite(root.appendingPathComponent("conversations/\(id).db"), readOnly: false)
         try steps[id]!.run("CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
@@ -76,6 +76,37 @@ final class AntigravityReaderTests: XCTestCase {
         XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true)])
         try conversation(busy: false)
         XCTAssertEqual(kinds(try read(batch.cursors)), [.turnEnded(asks: .endedWithQuestion)])
+    }
+
+    /// Makes a conversation's file look as if it was last written at that minute.
+    private func written(_ minute: Double) throws {
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("conversations").path) {
+            try FileManager.default.setAttributes([.modificationDate: t(minute)], ofItemAtPath: root.appendingPathComponent("conversations/\(name)").path)
+        }
+    }
+    func testIdleDoesNotCountWhileTheSummaryLagsBehind() throws {
+        try conversation(count: 2); try add(0, 14, 0); try add(1, 15, 1, text: [1: "All done."])
+        var batch = try read(); XCTAssertEqual(kinds(batch).last, .turnEnded(asks: nil))
+        // You write again. The summary still speaks of the turn before.
+        try add(2, 14, 5); try written(5)
+        batch = try read(batch.cursors, now: 5.1); XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true)]); XCTAssertEqual(batch.alive, [key: true])
+        try conversation(count: 3); try written(5)
+        batch = try read(batch.cursors, now: 5.2); XCTAssertEqual(kinds(batch), [], "it has seen your message, but nothing has answered yet")
+        try add(3, 15, 5.3, text: [1: "On it."]); try written(5.3)
+        batch = try read(batch.cursors, now: 5.4); XCTAssertEqual(kinds(batch), [])
+        try conversation(count: 4); try written(5.3)
+        batch = try read(batch.cursors, now: 5.5); XCTAssertEqual(kinds(batch), [.turnEnded(asks: nil)]); XCTAssertEqual(batch.alive, [:])
+    }
+    func testASummaryThatNeverCatchesUpIsBelievedInTheEnd() throws {
+        try conversation(count: 1); try add(0, 14, 0); try add(1, 15, 1); try written(1)
+        let batch = try read(now: 1.5); XCTAssertEqual(kinds(batch), [.turnStarted(byUser: true)])
+        XCTAssertEqual(kinds(try read(batch.cursors, now: 2.5)), [.turnEnded(asks: nil)], "nothing has happened for more than a minute")
+    }
+    func testAnAgentThatGoesOnAfterItsTurnWorksAgain() throws {
+        try conversation(); try add(0, 14, 0); try add(1, 15, 1)
+        let first = try read(); XCTAssertEqual(kinds(first).last, .turnEnded(asks: nil))
+        try conversation(busy: true); try add(2, 15, 8)
+        let batch = try read(first.cursors); XCTAssertEqual(kinds(batch), [.turnStarted(byUser: false)]); XCTAssertEqual(batch.events.first?.at, t(8), "a helper was done, for example")
     }
 
     func testABusyConversationIsAliveUntilItsFileHasBeenStillForHours() throws {
@@ -159,7 +190,7 @@ final class AntigravityReaderTests: XCTestCase {
     }
 
     func testOneUnreadableConversationLeavesTheOthers() throws {
-        try conversation(); try add(0, 14, 0); try conversation("new")
+        try conversation(); try add(0, 14, 0); try add(1, 15, 1); try conversation("new")
         try steps["new"]!.run("DROP TABLE steps")
         XCTAssertEqual(kinds(try read()), [.turnStarted(byUser: true), .turnEnded(asks: nil)])
     }

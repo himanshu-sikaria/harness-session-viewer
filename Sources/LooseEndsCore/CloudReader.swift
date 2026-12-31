@@ -22,13 +22,19 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
     private var calls = 0
     private let second: TimeInterval
     private let named: @Sendable (Date) -> [String]
-    private let open: @Sendable () -> OpenProject?
+    private let open: @Sendable () -> OpenProject?, signs: @Sendable () -> ProjectSigns?
     private var _onFollowed: @Sendable ([String]) -> Void = { _ in }, _onProjects: @Sendable ([String: String]) -> Void = { _ in }
     /// What each project is called, by its address.
     private var _projects: [String: String] = [:]
     /// When each project was seen open, by its address.
     private var opened: [String: Date] = [:]
-    /// The ones of these that show although none of their sessions is known.
+    /// How each project is doing, going by what the Claude app shows of it, by its address.
+    private var doing: [String: ProjectSign] = [:]
+    /// When one that nobody opened first had something new.
+    private var seenFirst: [String: Date] = [:]
+    /// When one without any news was first seen so.
+    private var quietFrom: [String: Date] = [:]
+    /// The projects that show although none of their sessions is known.
     private var bare: Set<String> = []
     /// What the last look found: the list, and the followed sessions by id.
     private var latest: [CloudSession]?
@@ -49,13 +55,14 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
 
     /// `second`: how long one lasts for this reader's own timer, so tests don't have to wait.
     /// `named`: the cloud sessions that turned up in the Claude app's log since the last call, no older than the date.
-    /// `open`: the project that was opened in the Claude app since the last call.
-    init(list: CloudListing, second: TimeInterval = 1, named: @escaping @Sendable (Date) -> [String] = { _ in [] }, open: @escaping @Sendable () -> OpenProject? = { nil }) {
-        self.list = list; self.second = second; self.named = named; self.open = open
+    /// `open`: the project that was opened in the Claude app since the last call. `signs`: what that app last showed of its projects.
+    init(list: CloudListing, second: TimeInterval = 1, named: @escaping @Sendable (Date) -> [String] = { _ in [] }, open: @escaping @Sendable () -> OpenProject? = { nil },
+         signs: @escaping @Sendable () -> ProjectSigns? = { nil }) {
+        self.list = list; self.second = second; self.named = named; self.open = open; self.signs = signs
     }
     public convenience init(home: URL, pages: ProjectPages) {
         let log = ClaudeAppLog(home: home)
-        self.init(list: ClaudeProgram(home: home), named: { log.sessions(since: $0) }, open: { pages.next() })
+        self.init(list: ClaudeProgram(home: home), named: { log.sessions(since: $0) }, open: { pages.next() }, signs: { pages.signs() })
     }
 
     /// Called with everything that is followed, when a project was found, from another queue.
@@ -160,7 +167,7 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
 
     /// Whether the open project or the Claude app's log names a session that isn't known here. One in Claude's list is no project's.
     private func peek(_ now: Date) {
-        let page = open(), new = named(now.addingTimeInterval(-Collector.keeps)) + (page?.sessions ?? [])
+        let page = open(), signs = signs(), new = named(now.addingTimeInterval(-Collector.keeps)) + (page?.sessions ?? [])
         let tell = lock.withLock { () -> (@Sendable () -> Void)? in
             peeking = false
             var renamed: (@Sendable () -> Void)?
@@ -169,6 +176,7 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
                 _projects[page.id] = name
                 renamed = { [_projects, _onProjects, _onNew] in _onProjects(_projects); _onNew() }
             }
+            if let signs, notice(signs, now) { renamed = { [_onNew, renamed] in renamed?(); _onNew() } }
             let known = Set((latest ?? []).map(\.id) + _followed + maybe).union(passed)
             var more: [String] = []
             for id in new where !known.contains(id) && !more.contains(id) { more.append(id) }
@@ -178,6 +186,15 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
             return { [_onNew, renamed] in renamed?(); _onNew() }
         }
         tell?()
+    }
+
+    /// Takes in what the Claude app shows of its projects, and says whether anything about them is new. The app names them only, so two of the same name can't be told apart.
+    private func notice(_ signs: ProjectSigns, _ now: Date) -> Bool {
+        let before = doing, names = Dictionary(grouping: _projects.keys) { _projects[$0]! }, at = min(signs.at, now)
+        for (name, ids) in names where ids.count == 1 {
+            ProjectSign.see(&doing[ids[0]], label: signs.states[name], threads: signs.open == ids[0] ? signs.threads : nil, at: at)
+        }
+        return doing != before
     }
 
     private func look(_ now: Date) {
@@ -239,9 +256,21 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
             guard let id = row.project else { return row }
             let unsure = unsure && projectID(id).flatMap { _projects[$0] } == nil   // one whose name is known needs no waiting
             let threads = rows.filter { $0.project == id && !$0.leads }
-            if row.leads { return Self.withThreads(row, threads) }
-            return projects.contains(id) || unsure || threads.first?.id != row.id ? nil : Self.standIn(row, threads)
+            if row.leads { return asSeen(Self.withThreads(row, threads), now) }
+            return projects.contains(id) || unsure || threads.first?.id != row.id ? nil : asSeen(Self.standIn(row, threads), now)
         }
+    }
+    /// A project may have threads that aren't known here, so what the Claude app shows counts as well.
+    private func asSeen(_ row: CloudSession, _ now: Date) -> CloudSession {
+        guard !Self.busy(row), !Self.asks(row), let phase = doing[Self.id(row)]?.phase(now) else { return row }
+        var row = row
+        switch phase {
+        case .working: row.status = "running"; row.last = max(row.last, now)
+        case .asks(let since): row.ending = "need_input"; row.asks = nil; row.last = max(row.last, since)
+        case .finished(let at), .answered(let at), .lost(let at): row.last = max(row.last, at)
+        case .unread, .idle, .unknown: break
+        }
+        return row
     }
     private static func withThreads(_ chat: CloudSession, _ threads: [CloudSession]) -> CloudSession {
         if busy(chat) || asks(chat) { return chat }
@@ -261,13 +290,17 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
         return project
     }
 
-    /// Projects that were opened while none of their sessions is known. All that can be said is their name and when that was.
-    private func unknown(besides shown: [CloudSession]) -> [(id: String, name: String, at: Date)] {
+    /// Projects of which no session is known. The Claude app's sidebar and pages are all there is to go by.
+    private func unknown(besides shown: [CloudSession], _ now: Date) -> [(id: String, name: String, opened: Date?, phase: ProjectSign.Phase)] {
         guard latest != nil else { return [] }
         // A session that is still being looked up may be the project's, so a new one waits for that. One that shows already stays until then.
         let unsure = !maybe.isEmpty || _followed.contains { found[$0] == nil && !gone.contains($0) }
         let known = Set(shown.map(Self.id))
-        let projects = opened.filter { !known.contains($0.key) && (!unsure || bare.contains($0.key)) }.compactMap { id, at in _projects[id].map { (id, $0, at) } }
+        let projects = _projects.compactMap { id, name -> (String, String, Date?, ProjectSign.Phase)? in
+            let phase = doing[id]?.phase(now) ?? .unknown, quiet = phase == .unknown || phase == .idle
+            guard !known.contains(id), opened[id] != nil || !quiet, !unsure || !quiet || bare.contains(id) else { return nil }
+            return (id, name, opened[id], phase)
+        }
         bare = Set(projects.map { $0.0 })
         return projects.sorted { $0.0 < $1.0 }
     }
@@ -314,17 +347,61 @@ public final class CloudReader: SessionReader, @unchecked Sendable {
     private static func asks(_ row: CloudSession) -> Bool { ["need_input", "blocked", "waiting"].contains(row.ending) }
     private static func busy(_ row: CloudSession) -> Bool { ["running", "pending", "requires_action"].contains(row.status) }
 
+    private func add(_ project: (id: String, name: String, opened: Date?, phase: ProjectSign.Phase), to batch: inout Batch, _ now: Date) {
+        let key = SessionKey(tool: .cloud, id: project.id)
+        var events: [SessionEvent] = [], ending: Ending?, alive = false, latest: Date
+        func add(_ kind: EventKind, _ source: String, _ at: Date) { events.append(SessionEvent(key: key, at: at, kind: kind, source: source)) }
+        func mark(_ at: Date) -> Int64 { Int64(at.timeIntervalSince1970 * 1000) }
+        func over(_ at: Date, _ how: Ending?) {
+            add(.askClosed(id: "question"), "seen \(mark(at)) answered", at)
+            add(.turnEnded(asks: nil), "seen \(mark(at)) over", at); ending = how; latest = at
+        }
+        latest = now
+        switch project.phase {
+        case .working(let since):
+            alive = true
+            add(.askClosed(id: "question"), "seen \(mark(since)) answered", since)
+            add(.turnStarted(byUser: false), "seen \(mark(since))", since)
+            // A sign of life every ten minutes, so a long turn isn't taken for silence.
+            let part = Int(now.timeIntervalSince(since) / 600)
+            if part > 0 { add(.turnStarted(byUser: false), "seen \(mark(since)) goes on \(part)", since.addingTimeInterval(Double(part) * 600)) }
+        case .asks(let since): add(.askOpened(.endedWithQuestion, id: "question"), "seen \(mark(since)) asks", since); latest = since
+        case .finished(let at): over(at, nil)
+        case .answered(let at): over(at, .answered)
+        case .lost(let at): over(at, .lost)
+        case .unread, .idle, .unknown:
+            // Nobody saw it work, so all there is to go by is when it was opened.
+            latest = project.opened ?? seenFirst[project.id] ?? now; seenFirst[project.id] = latest
+            ending = project.phase == .unread ? .unread : project.phase == .idle ? .idle : .unknown
+        }
+        // Having been opened ends no turn, so that goes once there is more to tell.
+        if events.isEmpty { add(.turnEnded(asks: nil), "opened", latest) } else { add(.askClosed(id: "opened"), "opened", Date(timeIntervalSinceReferenceDate: 0)) }
+        guard now.timeIntervalSince(latest) < Collector.keeps else { return }
+        batch.sessions.append(SessionInfo(key: key, title: project.name, folder: "Claude project", inTerminal: false))
+        batch.details[key] = details(ofProject: project.id)
+        batch.alive[key] = alive; batch.endings[key] = ending; batch.events += events
+    }
+
+    private func details(ofProject id: String) -> Details {
+        var details = Details()
+        details.project = id; details.parts = doing[id]?.summary.map { [Line(name: "Threads", text: $0)] } ?? []
+        return details
+    }
+
     private func batch(now: Date) -> Batch {
         var batch = Batch()
-        let rows = shown(now), unread = _followed.filter { found[$0] == nil && !gone.contains($0) }, unknown = unknown(besides: rows)
+        let rows = shown(now), unread = _followed.filter { found[$0] == nil && !gone.contains($0) }, unknown = unknown(besides: rows, now)
+        // Quiet projects the app lists. They get no character for that, but one that has a history, from before a restart, keeps it.
+        let there = Set(rows.map(Self.id) + unknown.map(\.id)), quiet = unread.isEmpty ? doing.keys.filter { !there.contains($0) }.sorted() : []
         // One that can't be read now may be any project's, so until then none of them is taken for gone.
-        if latest != nil, whole { batch.present = Set((rows.map(Self.id) + unread + (unread.isEmpty ? [] : _projects.keys.sorted()) + unknown.map(\.id)).map { SessionKey(tool: .cloud, id: $0) }) }
-        for project in unknown where now.timeIntervalSince(project.at) < Collector.keeps {
-            let key = SessionKey(tool: .cloud, id: project.id)
-            batch.sessions.append(SessionInfo(key: key, title: project.name, folder: "Claude project", inTerminal: false))
-            batch.details[key] = Details(); batch.details[key]!.project = project.id
-            batch.alive[key] = false; batch.endings[key] = .unknown
-            batch.events.append(SessionEvent(key: key, at: project.at, kind: .turnEnded(asks: nil), source: "opened"))
+        if latest != nil, whole { batch.present = Set((rows.map(Self.id) + unread + (unread.isEmpty ? [] : _projects.keys.sorted()) + unknown.map(\.id) + quiet).map { SessionKey(tool: .cloud, id: $0) }) }
+        for project in unknown { add(project, to: &batch, now) }
+        quietFrom = quietFrom.filter { quiet.contains($0.key) }
+        for id in quiet {
+            let key = SessionKey(tool: .cloud, id: id), at = quietFrom[id] ?? doing[id]!.lastSeen; quietFrom[id] = at
+            batch.alive[key] = false; batch.details[key] = details(ofProject: id); batch.endings[key] = doing[id]!.phase(now) == .idle ? nil : .answered
+            // Whatever it asked before has been answered.
+            batch.events.append(SessionEvent(key: key, at: at, kind: .askClosed(id: "question"), source: "quiet \(Int64(at.timeIntervalSince1970 * 1000))"))
         }
         for row in rows where now.timeIntervalSince(row.last) < Collector.keeps {
             let id = Self.id(row), key = SessionKey(tool: .cloud, id: id), mark = Int64(row.last.timeIntervalSince1970 * 1000)

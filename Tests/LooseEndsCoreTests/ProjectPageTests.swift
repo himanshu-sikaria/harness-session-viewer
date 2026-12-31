@@ -29,4 +29,16 @@ final class ProjectPageTests: XCTestCase {
         try Data(#"{"allowed":false}"#.utf8).write(to: file); XCTAssertNil(pages.next()); XCTAssertEqual(ProjectPages.allowed(file), false)
         try Data("not json".utf8).write(to: file); XCTAssertNil(pages.next()); XCTAssertNil(ProjectPages.allowed(file))
     }
+    func testReadsWhatTheSidebarSaidAndWhenItWasLastSeen() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pages = ProjectPages(file: folder.appendingPathComponent("project.json")), file = folder.appendingPathComponent("projects.json")
+        XCTAssertNil(pages.signs())
+        try Data(#"{"states":{"Garden":"Running","Shed":""},"url":"https://claude.ai/epitaxy/project/chan_01Ab9?thread=cmsg_01X","groups":{"Working":2,"Idle":1}}"#.utf8).write(to: file)
+        let written = Date(timeIntervalSinceReferenceDate: 700_000_000); try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: file.path)
+        XCTAssertEqual(pages.signs(), ProjectSigns(states: ["Garden": "Running", "Shed": ""], open: "chan_01Ab9", threads: ["Working": 2, "Idle": 1], at: written))
+        try Data(#"{"states":{},"url":"https://claude.ai/epitaxy/project/chan_01Ab9","groups":{"Idle":1}}"#.utf8).write(to: file); XCTAssertEqual(pages.signs()?.threads, ["Idle": 1])
+        try Data(#"{"states":{},"url":"https://claude.ai/epitaxy/project/chan_01Ab9","groups":{}}"#.utf8).write(to: file); XCTAssertNil(try XCTUnwrap(pages.signs()).threads, "no list of threads is no news about them")
+        try Data("not json".utf8).write(to: file); XCTAssertNil(pages.signs())
+    }
 }

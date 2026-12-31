@@ -79,16 +79,18 @@ Claude Code sessions that run in the cloud can stand next to the ones on your Ma
 - Remote Control sessions are left out, because they run on a computer and not in the cloud.
 - Claude projects are left out of Claude's list. Loose Ends finds them when you open them. See below.
 
-**Claude projects.** A project shows as one character, and its threads don't get their own: point at it to see how each one is doing. A click opens the project's page in the Claude app. It works for as long as any thread known here does, and it turns red when its chat has a question for you or a thread needs your permission.
+**Claude projects.** A project shows as one character, and its threads don't get their own: point at it to see how each one is doing. A click opens the project's page in the Claude app. It works for as long as its chat or any thread known here does, and it turns red when its chat has a question for you or a thread needs your permission.
 
 - **How it is found.** Choose **Find Claude Projects** in the settings menu. macOS asks once whether **Loose Ends Projects** may use Accessibility. From then on, opening a project in the Claude app is enough: Loose Ends takes its name from the page.
-- **What that permission means.** Accessibility lets an app read and control other apps. This small helper only uses it to read the open project's address, title and links to its threads, only while the Claude app is in front. It reads no messages and controls nothing. Its whole code is [one short file](Sources/ProjectHelper/main.swift).
-- **How it is doing.** For that, Loose Ends has to know one of the project's sessions. The page doesn't always link to them, and the Claude app's log names one only now and then. Until then the project says when you opened it and that its status isn't known yet. It is forgotten when Loose Ends restarts, until you open it again.
+- **What that permission means.** Accessibility lets an app read and control other apps. This small helper only uses it on the Claude app. While a project is open in front of you, it reads the address, title and links to its threads. While that app runs, also in the background, it reads the word its sidebar shows beside the projects you have opened, such as "Running", and how many threads the open project lists under each heading, such as "Working". It keeps no messages and controls nothing. Its whole code is [one short file](Sources/ProjectHelper/main.swift).
+- **How it is doing.** Claude's list says nothing about a project, so Loose Ends goes by what the Claude app shows. The sidebar tells whether the project's chat works or has something new, on every screen that lists your projects. Only the project's own page tells about its threads. So when the chat is done and that page isn't open, the project says **Answered, threads may still work** instead of **Finished**. Once it has been out of sight for a while, it says when it was last seen working. Where a session of the project is known, Claude's own answer about it counts too.
+- **When it can't be read.** The Claude app's window may be on another desktop, but its sidebar has to list your projects. Next to an ordinary chat it doesn't. After five minutes a working project then says when it was **last seen working**.
+- **After an update of the helper,** macOS may keep the old permission and ignore the new one. Remove **Loose Ends Projects** from the Accessibility list in System Settings, then choose **Find Claude Projects** again.
 - **Work in a folder on this Mac.** A project with a linked folder can run its threads here. That work shows on the project too, with what it is doing right now, and gets no character of its own while cloud sessions are on.
 - **Without the permission,** a project shows only once the log names one of its sessions, under the name of its first known thread.
 - **Until its chat is known,** a question in any thread turns the project red.
 
-If a thread isn't known here, the project can say it has finished while that thread still works.
+If some of a project's sessions are known here but not all, it can say it has finished while another thread still works.
 
 Loose Ends gets the list by asking the `claude` program on your Mac, through a feature that Anthropic marks as internal. An update can break it. If that happens, the app says it can't read cloud sessions and carries on with the rest.
 
@@ -110,7 +112,7 @@ You don't need all three tools. Any that aren't installed are skipped.
 
 | | |
 |---|---|
-| **Reads** | `~/.claude/projects`, `~/.claude/sessions`, `~/.codex`, `~/.gemini/antigravity`, and the Claude desktop app's session list when you click a session or a Claude project works in a folder on this Mac. With cloud sessions on, also the session ids in that app's log (`~/Library/Logs/Claude/main.log`), and with **Find Claude Projects** on, the address, title and thread links of the project you have open in that app. It never writes to them. |
+| **Reads** | `~/.claude/projects`, `~/.claude/sessions`, `~/.codex`, `~/.gemini/antigravity`, and the Claude desktop app's session list when you click a session or a Claude project works in a folder on this Mac. With cloud sessions on, also the session ids in that app's log (`~/Library/Logs/Claude/main.log`), and with **Find Claude Projects** on, the address, title, thread links and thread counts of the project you have open in that app, and the state its sidebar shows beside the projects you have opened. It never writes to them. |
 | **Stores** | Session names, folders and event times for the last 4 days, in `~/Library/Application Support/Loose Ends`. |
 | **Never stores** | Your conversations. A waiting question, and what a card says, are held in memory only. |
 | **Sends** | Nothing, unless you turn on cloud sessions. Then it runs your own `claude` program, which asks Anthropic for the list of your cloud sessions, and for each project session it finds, with its own sign-in. Loose Ends never sees that sign-in, and sends no prompt. |
